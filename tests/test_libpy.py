@@ -297,6 +297,7 @@ def test_libc_extras():
     assert len(rt.mem.read_cstr(lc.strerror(2))) > 0
     assert lc.isalnum(ord("A")) == 1 and lc.isalnum(ord("7")) == 1 and lc.isalnum(ord("-")) == 0
     # include_dir
+    assert isinstance(libpy.__version__, str) and libpy.__version__ == "0.1.0"
     inc = libpy.include_dir()
     assert (inc / "stdio.h").is_file() and (inc / "errno.h").is_file() and (inc / "setjmp.h").is_file()
     rt.heap.free(p); rt.heap.free(s); rt.heap.free(acc)

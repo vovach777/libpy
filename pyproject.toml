@@ -4,10 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "libpy"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Unified Python C runtime and C/POSIX headers for pcc, cpyast, and otcc_py"
 readme = "README.md"
 requires-python = ">=3.10"
+
+[tool.setuptools.dynamic]
+version = {attr = "libpy.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["libpy*"]

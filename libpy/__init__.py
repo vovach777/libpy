@@ -9,6 +9,8 @@ Components:
 - `libpy.bundle`: single-file tree-shaker for standalone .py builds
 """
 
+__version__ = "0.1.0"
+
 from .alloc import TLSFHeap
 from .libc import CLOCKS_PER_SEC, TM_SIZE, Libc, LongJmp
 from .libm import EDOM, ERANGE, Libm
@@ -16,6 +18,7 @@ from .process import FlatMemory, ProcessRuntime, get_runtime, reset_runtime
 from .stdio import BUF_SIZE, FileObj, Stdio, format_c, format_parsed, parse_fmt
 
 __all__ = [
+    "__version__",
     "BUF_SIZE",
     "CLOCKS_PER_SEC",
     "EDOM",
