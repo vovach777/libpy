@@ -575,8 +575,9 @@ int main(void) {
 
 
 
-def test_api_headers():
+def test_api_headers(pccir_tcc: str | Path | None = None):
     """Verifier #1: musl-style API tests (tests/api/*.c) with gcc -std=c11 -Werror and pccir-tcc."""
+    import os
     import re
 
     inc = libpy.include_dir().resolve()
@@ -590,7 +591,13 @@ def test_api_headers():
         f"API test mismatch: missing={expected_tests - actual_tests}, extra={actual_tests - expected_tests}"
     )
 
-    pccir = Path(__file__).resolve().parent.parent.parent / "tinycc" / "pccir-tcc"
+    env_pccir = os.environ.get("LIBPY_PCCIR_TCC") or os.environ.get("PCCIR_TCC")
+    if pccir_tcc is not None:
+        pccir = Path(pccir_tcc)
+    elif env_pccir:
+        pccir = Path(env_pccir)
+    else:
+        pccir = Path(__file__).resolve().parent.parent.parent / "tinycc" / "pccir-tcc"
     has_pccir = pccir.is_file()
     total_funcs = 0
     counts = {}
@@ -715,8 +722,12 @@ def test_glibc_cross_include():
 
 
 def test_flat_memory_views():
-    """Verify FlatMemory aligned memoryview slots, grow without BufferError, and unaligned Struct ops."""
+    """Verify FlatMemory pow2 sizing, module view registry, SIGSEGV bounds, store range contract, and OOM recovery."""
     mem = process.FlatMemory(initial_size=64)
+    # 0. Power-of-2 sizing (>= 2^20)
+    assert len(mem.buf) == (1 << 20)
+    assert not hasattr(mem, "_slices")
+
     # 1. Aligned slots across all types
     mem.i8[8] = -128
     assert mem.i8[8] == -128 and mem.buf[8] == 0x80
@@ -739,15 +750,21 @@ def test_flat_memory_views():
     mem.f64[48 >> 3] = -3.25
     assert mem.f32[40 >> 2] == 1.5 and mem.f64[48 >> 3] == -3.25
 
-    # 2. Legacy hooks + reserve growth beyond initial_size without BufferError
+    # 2. Module global view registry + legacy hooks + pow2 reserve without BufferError
+    mod_ns = {}
+    mem.register_module(mod_ns)
+    assert mod_ns["HEAP"] is mem.buf
+    assert mod_ns["_Vi"][16 >> 2] == -2147483648
     hook_log = []
     mem.add_grow_hooks(lambda: hook_log.append("pre"), lambda: hook_log.append("post"))
-    assert mem.reserve(4096)
+    assert mem.reserve((1 << 20) + 1)
+    assert len(mem.buf) == (1 << 21)
     assert hook_log == ["pre", "post"]
-    assert len(mem.buf) >= 4096
-    assert mem.u64[32 >> 3] == 0xCAFEBABE12345678
-    mem.i32[4000 >> 2] = 123456789
+    assert mod_ns["_VQ"][32 >> 3] == 0xCAFEBABE12345678
+    mod_ns["_Vi"][4000 >> 2] = 123456789
     assert mem.i32[4000 >> 2] == 123456789
+    mem.unregister_module(mod_ns)
+    assert "_Vi" not in mod_ns and "HEAP" not in mod_ns
 
     # 3. Unaligned rd/wr at odd offsets
     base = 1001
@@ -772,7 +789,66 @@ def test_flat_memory_views():
     mem.wr_u_f64(base + 35, 6.5)
     assert mem.rd_u_f64(base + 35) == 6.5
 
-    # 4. Stress malloc growth on ProcessRuntime while views are active
+    # 4. Store range contract: primitives NEVER mask out-of-range values
+    for bad_fn in (
+        lambda: mem.wr_u_u8(base + 1, 256),
+        lambda: mem.wr_u_u8(base + 1, -1),
+        lambda: mem.wr_u_u32(base + 11, 1 << 32),
+        lambda: mem.wr_u_u32(base + 11, -1),
+        lambda: mem.i32.__setitem__(16 >> 2, 1 << 31),
+        lambda: mem.u32.__setitem__(20 >> 2, 1 << 32),
+    ):
+        try:
+            bad_fn()
+            raise AssertionError("expected ValueError/struct.error for out-of-range store")
+        except (ValueError, struct.error):
+            pass
+
+    # 5. SIGSEGV bounds checks on write_bytes / read_bytes / read_cstr (no autogrow, no silent truncation)
+    n_before = len(mem.buf)
+    for segv_fn in (
+        lambda: mem.write_bytes(n_before + 1000, b"xy"),
+        lambda: mem.write_bytes(-1, b"x"),
+        lambda: mem.write_bytes(0, b"x"),
+        lambda: mem.read_bytes(n_before - 2, 10),
+        lambda: mem.read_bytes(-1, 1),
+        lambda: mem.read_bytes(0, 1),
+        lambda: mem.read_cstr(0),
+        lambda: mem.read_cstr(n_before),
+    ):
+        try:
+            segv_fn()
+            raise AssertionError("expected MemoryFault (SIGSEGV)")
+        except process.MemoryFault as exc:
+            assert exc.exit_code == 139 and "SIGSEGV" in str(exc)
+    assert len(mem.buf) == n_before
+
+    # Unterminated cstr at end of buffer must also raise MemoryFault
+    mem.write_bytes(n_before - 4, b"abcd")
+    try:
+        mem.read_cstr(n_before - 4)
+        raise AssertionError("expected MemoryFault for unterminated cstr")
+    except process.MemoryFault as exc:
+        assert exc.exit_code == 139
+
+    # 6. OOM recovery in reserve(): views & module globals remain valid and reserve() returns False
+    class _OOMBytearray(bytearray):
+        def extend(self, _x):
+            raise MemoryError("simulated OOM")
+
+    mem2 = process.FlatMemory()
+    mem2._release_views()
+    mem2.buf = _OOMBytearray(1 << 20)
+    mem2._build_views()
+    ns2 = {}
+    mem2.register_module(ns2)
+    mem2.i32[64 >> 2] = 777
+    assert mem2.reserve((1 << 20) + 1) is False
+    assert len(mem2.buf) == (1 << 20)
+    assert ns2["_Vi"][64 >> 2] == 777
+    assert mem2.i32[64 >> 2] == 777
+
+    # 7. Stress malloc growth on ProcessRuntime while views are active
     process.reset_runtime()
     rt = process.get_runtime()
     ptrs = [rt.heap.malloc(4096) for _ in range(400)]
@@ -781,8 +857,7 @@ def test_flat_memory_views():
     for p_item in ptrs:
         rt.heap.free(p_item)
     process.reset_runtime()
-    print("PASS test_flat_memory_views (aligned slots, grow without BufferError, unaligned Struct)")
-
+    print("PASS test_flat_memory_views (pow2, registry, store ranges, SIGSEGV, OOM recovery)")
 
 if __name__ == "__main__":
     test_libm_vs_gcc()

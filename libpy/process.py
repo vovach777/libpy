@@ -31,15 +31,53 @@ _S_U64 = struct.Struct("<Q")
 _S_F32 = struct.Struct("<f")
 _S_F64 = struct.Struct("<d")
 
+_ZERO_CHUNK = b"\x00" * (1 << 16)
+
+_VIEW_GLOBAL_MAP = (
+    ("_Vb", "i8"),
+    ("_Vh", "i16"),
+    ("_VH", "u16"),
+    ("_Vi", "i32"),
+    ("_VI", "u32"),
+    ("_Vq", "i64"),
+    ("_VQ", "u64"),
+    ("_Vf", "f32"),
+    ("_Vd", "f64"),
+)
+
+
+def _pow2(n: int) -> int:
+    """Round up to a power of two, minimum 2^20 (1 MiB)."""
+    if n <= (1 << 20):
+        return 1 << 20
+    return 1 << (n - 1).bit_length()
+
+
+class MemoryFault(RuntimeError):
+    """Analog of SIGSEGV raised on out-of-bounds memory access."""
+
+    def __init__(self, msg: str, addr: int = 0, size: int = 0, exit_code: int = 139):
+        super().__init__(msg)
+        self.addr = addr
+        self.size = size
+        self.exit_code = exit_code
+
 
 class FlatMemory:
-    """Default flat bytearray memory adapter with geometric x1.5 growth,
-    isolated aligned memoryview slots (i8..f64), unaligned Struct helpers, and legacy hooks."""
+    """Default flat bytearray memory adapter with power-of-2 growth (>= 2^20).
+
+    Store contract:
+    - Narrowing/unsigned wrap to the target C type is ALWAYS performed by the compiler
+      at the store site (never inside primitives).
+    - Primitives (memoryview slots, buf[p], wr_u_*) NEVER mask values; Python's native
+      ValueError / struct.error catches compiler bugs or signed UB overflows.
+    - rd_u_* / wr_u_* are emitted ONLY for packed struct fields, immediate *(T*)(p+k),
+      and VT_UNALIGNED / ATTR_MISALIGN pointers (not arbitrary pointers).
+    """
 
     __slots__ = (
         "buf",
         "_base",
-        "_slices",
         "i8",
         "i16",
         "u16",
@@ -49,14 +87,15 @@ class FlatMemory:
         "u64",
         "f32",
         "f64",
+        "_mod_nss",
+        "_on_error",
         "_on_before_grow",
         "_on_after_grow",
     )
 
-    def __init__(self, initial_size: int = 1 << 20):
-        self.buf = bytearray(initial_size)
+    def __init__(self, initial_size: int = 1 << 20, on_error=None):
+        self.buf = bytearray(_pow2(initial_size))
         self._base = None
-        self._slices: list = []
         self.i8 = None
         self.i16 = None
         self.u16 = None
@@ -66,47 +105,59 @@ class FlatMemory:
         self.u64 = None
         self.f32 = None
         self.f64 = None
+        self._mod_nss: list[dict] = []
+        self._on_error = on_error
         self._on_before_grow: list = []
         self._on_after_grow: list = []
         self._build_views()
 
     def _build_views(self) -> None:
         base = memoryview(self.buf)
-        n = len(self.buf)
-        slices: list = []
-
-        def cast_aligned(fmt: str, sz: int):
-            rem = n % sz
-            if rem:
-                sl = base[: n - rem]
-                slices.append(sl)
-                return sl.cast(fmt)
-            return base.cast(fmt)
-
         self._base = base
-        self._slices = slices
         self.i8 = base.cast("b")
-        self.i16 = cast_aligned("h", 2)
-        self.u16 = cast_aligned("H", 2)
-        self.i32 = cast_aligned("i", 4)
-        self.u32 = cast_aligned("I", 4)
-        self.i64 = cast_aligned("q", 8)
-        self.u64 = cast_aligned("Q", 8)
-        self.f32 = cast_aligned("f", 4)
-        self.f64 = cast_aligned("d", 8)
+        self.i16 = base.cast("h")
+        self.u16 = base.cast("H")
+        self.i32 = base.cast("i")
+        self.u32 = base.cast("I")
+        self.i64 = base.cast("q")
+        self.u64 = base.cast("Q")
+        self.f32 = base.cast("f")
+        self.f64 = base.cast("d")
 
     def _release_views(self) -> None:
+        for ns in self._mod_nss:
+            for gname, _ in _VIEW_GLOBAL_MAP:
+                ns.pop(gname, None)
         for attr in ("i8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64"):
             mv = getattr(self, attr)
             setattr(self, attr, None)
             if mv is not None:
                 mv.release()
-        for sl in reversed(self._slices):
-            sl.release()
-        self._slices.clear()
         if self._base is not None:
             self._base.release()
             self._base = None
+
+    def _bind_module(self, ns: dict) -> None:
+        ns["HEAP"] = self.buf
+        for gname, attr in _VIEW_GLOBAL_MAP:
+            ns[gname] = getattr(self, attr)
+
+    def _rebind_all_modules(self) -> None:
+        for ns in self._mod_nss:
+            self._bind_module(ns)
+
+    def register_module(self, ns: dict) -> None:
+        """Register a module namespace dict to receive _Vb.._Vd globals on init and reserve()."""
+        if not any(existing is ns for existing in self._mod_nss):
+            self._mod_nss.append(ns)
+        self._bind_module(ns)
+
+    def unregister_module(self, ns: dict) -> None:
+        """Unregister a module namespace dict (e.g. on dlclose)."""
+        self._mod_nss = [existing for existing in self._mod_nss if existing is not ns]
+        for gname, _ in _VIEW_GLOBAL_MAP:
+            ns.pop(gname, None)
+        ns.pop("HEAP", None)
 
     def add_grow_hooks(self, before_grow, after_grow) -> None:
         if before_grow is not None:
@@ -121,33 +172,62 @@ class FlatMemory:
         cur = len(self.buf)
         if need <= cur:
             return True
-        nl = cur * 3 // 2
-        if nl < need:
-            nl = need
-        nl = (nl + 7) & ~7
+        nl = _pow2(need)
         for fn in self._on_before_grow:
             fn()
         self._release_views()
-        self.buf.extend(bytes(nl - cur))
+        try:
+            rem = nl - cur
+            chunk = _ZERO_CHUNK
+            clen = len(chunk)
+            while rem >= clen:
+                self.buf.extend(chunk)
+                rem -= clen
+            if rem > 0:
+                self.buf.extend(memoryview(chunk)[:rem])
+        except (MemoryError, BufferError, OverflowError):
+            del self.buf[cur:]
+            self._build_views()
+            self._rebind_all_modules()
+            for fn in self._on_after_grow:
+                fn()
+            return False
         self._build_views()
+        self._rebind_all_modules()
         for fn in self._on_after_grow:
             fn()
         return True
 
+    def _segfault(self, op: str, p: int, size: int = 0) -> None:
+        msg = f"SIGSEGV: {op} out of bounds at 0x{p:x} (size={size}, buf_len=0x{len(self.buf):x})"
+        if self._on_error is not None:
+            self._on_error(msg)
+        raise MemoryFault(msg, addr=p, size=size, exit_code=139)
+
     def read_cstr(self, p: int) -> bytes:
-        if not p:
-            return b""
+        p = int(p)
         buf = self.buf
+        n = len(buf)
+        if p <= 0 or p >= n:
+            self._segfault("read_cstr", p, 1)
         e = buf.find(0, p)
-        return bytes(buf[p : e if e >= 0 else len(buf)])
+        if e < 0:
+            self._segfault("read_cstr(unterminated)", p, n - p)
+        return bytes(buf[p:e])
 
     def read_bytes(self, p: int, n: int) -> bytes:
+        p = int(p)
+        n = int(n)
+        if n < 0 or p < 0 or (n > 0 and p == 0) or p + n > len(self.buf):
+            self._segfault("read_bytes", p, n)
         return bytes(self.buf[p : p + n])
 
     def write_bytes(self, p: int, data: bytes) -> None:
-        end = p + len(data)
-        if end > len(self.buf):
-            self.reserve(end)
+        p = int(p)
+        n = len(data)
+        end = p + n
+        if p < 0 or (n > 0 and p == 0) or end > len(self.buf):
+            self._segfault("write_bytes", p, n)
         self.buf[p:end] = data
 
     def write_f64(self, p: int, v: float) -> None:
@@ -156,7 +236,7 @@ class FlatMemory:
     def write_i32(self, p: int, v: int) -> None:
         _S_I32.pack_into(self.buf, p, v)
 
-    # Unaligned load/store primitives (__builtin_unaligned_rd / __builtin_unaligned_wr)
+    # Unaligned load/store primitives (ONLY for packed fields, *(T*)(p+k), and VT_UNALIGNED)
     def rd_u_i8(self, p: int) -> int:
         return self.i8[p]
 
@@ -167,7 +247,7 @@ class FlatMemory:
         return self.buf[p]
 
     def wr_u_u8(self, p: int, v: int) -> None:
-        self.buf[p] = v & 0xFF
+        self.buf[p] = v
 
     def rd_u_i16(self, p: int) -> int:
         return _S_I16.unpack_from(self.buf, p)[0]
@@ -234,7 +314,7 @@ class ProcessRuntime:
         on_error=None,
         track_live: bool = False,
     ):
-        self.mem = mem if mem is not None else FlatMemory()
+        self.mem = mem if mem is not None else FlatMemory(on_error=on_error)
         self.mlong = mlong
         self.errno = 0
         self.heap = TLSFHeap(self.mem.get_buf, self.mem.reserve, brk=brk, track_live=track_live)
