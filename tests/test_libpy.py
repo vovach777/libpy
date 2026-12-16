@@ -721,12 +721,15 @@ def test_glibc_cross_include():
 
 
 
-def test_flat_memory_views():
-    """Verify FlatMemory pow2 sizing, module view registry, SIGSEGV bounds, store range contract, and OOM recovery."""
-    mem = process.FlatMemory(initial_size=64)
-    # 0. Power-of-2 sizing (>= 2^20)
+def _run_flat_memory_suite(backend: str) -> None:
+    """Verify FlatMemory x1.5/64K growth, view release/rebuild, store ranges, SIGSEGV, OOM, read_cstr."""
+    mem = process.FlatMemory(initial_size=64, backend=backend)
+    assert mem.backend == backend
     assert len(mem.buf) == (1 << 20)
+    assert len(mem.buf) % 65536 == 0
     assert not hasattr(mem, "_slices")
+    assert not hasattr(mem, "register_module")
+    assert not hasattr(mem, "add_grow_hooks")
 
     # 1. Aligned slots across all types
     mem.i8[8] = -128
@@ -750,23 +753,38 @@ def test_flat_memory_views():
     mem.f64[48 >> 3] = -3.25
     assert mem.f32[40 >> 2] == 1.5 and mem.f64[48 >> 3] == -3.25
 
-    # 2. Module global view registry + legacy hooks + pow2 reserve without BufferError
-    mod_ns = {}
-    mem.register_module(mod_ns)
-    assert mod_ns["HEAP"] is mem.buf
-    assert mod_ns["_Vi"][16 >> 2] == -2147483648
-    hook_log = []
-    mem.add_grow_hooks(lambda: hook_log.append("pre"), lambda: hook_log.append("post"))
+    # 2. x1.5 growth rounded up to 64 KiB, same HEAP object, old views released & new views created
+    buf_obj = mem.buf
+    old_i32 = mem.i32
+    old_i64 = mem.i64
     assert mem.reserve((1 << 20) + 1)
-    assert len(mem.buf) == (1 << 21)
-    assert hook_log == ["pre", "post"]
-    assert mod_ns["_VQ"][32 >> 3] == 0xCAFEBABE12345678
-    mod_ns["_Vi"][4000 >> 2] = 123456789
-    assert mem.i32[4000 >> 2] == 123456789
-    mem.unregister_module(mod_ns)
-    assert "_Vi" not in mod_ns and "HEAP" not in mod_ns
+    assert mem.buf is buf_obj
+    assert len(mem.buf) == 3 * (1 << 19)  # 2^20 * 1.5 = 1572864
+    assert len(mem.buf) % 65536 == 0
+    assert mem.i32 is not old_i32 and mem.i64 is not old_i64
+    try:
+        _ = old_i32[0]
+        raise AssertionError("expected ValueError on released old memoryview")
+    except ValueError:
+        pass
+    assert mem.i32[16 >> 2] == -2147483648
+    assert mem.u64[32 >> 3] == 0xCAFEBABE12345678
+    mem.i32[1200000 >> 2] = 123456789
+    assert mem.i32[1200000 >> 2] == 123456789
 
-    # 3. Unaligned rd/wr at odd offsets
+    # Request > 1.5x gives need rounded up to 64 KiB
+    big_need = 3 * (1 << 20) + 1
+    expected_big = (big_need + 0xFFFF) & ~0xFFFF
+    assert mem.reserve(big_need)
+    assert mem.buf is buf_obj
+    assert len(mem.buf) == expected_big
+    assert len(mem.buf) % 65536 == 0
+
+    # 3. read_cstr works in both mmap and bytearray modes
+    mem.write_bytes(256, b"libpy_cstr\x00trailing")
+    assert mem.read_cstr(256) == b"libpy_cstr"
+
+    # 4. Unaligned rd/wr at odd offsets
     base = 1001
     mem.wr_u_i8(base, -42)
     assert mem.rd_u_i8(base) == -42
@@ -789,7 +807,7 @@ def test_flat_memory_views():
     mem.wr_u_f64(base + 35, 6.5)
     assert mem.rd_u_f64(base + 35) == 6.5
 
-    # 4. Store range contract: primitives NEVER mask out-of-range values
+    # 5. Store range contract: primitives NEVER mask out-of-range values
     for bad_fn in (
         lambda: mem.wr_u_u8(base + 1, 256),
         lambda: mem.wr_u_u8(base + 1, -1),
@@ -804,7 +822,7 @@ def test_flat_memory_views():
         except (ValueError, struct.error):
             pass
 
-    # 5. SIGSEGV bounds checks on write_bytes / read_bytes / read_cstr (no autogrow, no silent truncation)
+    # 6. SIGSEGV bounds checks on write_bytes / read_bytes / read_cstr (no autogrow, no silent truncation)
     n_before = len(mem.buf)
     for segv_fn in (
         lambda: mem.write_bytes(n_before + 1000, b"xy"),
@@ -830,34 +848,79 @@ def test_flat_memory_views():
         raise AssertionError("expected MemoryFault for unterminated cstr")
     except process.MemoryFault as exc:
         assert exc.exit_code == 139
+    mem.close()
 
-    # 6. OOM recovery in reserve(): views & module globals remain valid and reserve() returns False
+
+def test_flat_memory_views():
+    """Verify FlatMemory mmap + bytearray backends, OOM recovery, and calloc zeroing."""
+    import mmap as _mmap
+    import os
+    # Run full suite on mmap (if supported) and forced bytearray (both param and env var)
+    if process._MMAP_SUPPORTED:
+        _run_flat_memory_suite("mmap")
+    _run_flat_memory_suite("bytearray")
+
+    old_env = os.environ.get("LIBPY_MEM_BACKEND")
+    try:
+        os.environ["LIBPY_MEM_BACKEND"] = "bytearray"
+        env_mem = process.FlatMemory()
+        assert env_mem.backend == "bytearray"
+        env_mem.close()
+    finally:
+        if old_env is None:
+            os.environ.pop("LIBPY_MEM_BACKEND", None)
+        else:
+            os.environ["LIBPY_MEM_BACKEND"] = old_env
+
+    # OOM recovery in reserve() for bytearray
     class _OOMBytearray(bytearray):
         def extend(self, _x):
             raise MemoryError("simulated OOM")
 
-    mem2 = process.FlatMemory()
+    mem2 = process.FlatMemory(backend="bytearray")
     mem2._release_views()
     mem2.buf = _OOMBytearray(1 << 20)
     mem2._build_views()
-    ns2 = {}
-    mem2.register_module(ns2)
     mem2.i32[64 >> 2] = 777
     assert mem2.reserve((1 << 20) + 1) is False
     assert len(mem2.buf) == (1 << 20)
-    assert ns2["_Vi"][64 >> 2] == 777
     assert mem2.i32[64 >> 2] == 777
+    mem2.close()
 
-    # 7. Stress malloc growth on ProcessRuntime while views are active
+    # OOM recovery in reserve() for mmap resize failure
+    if process._MMAP_SUPPORTED:
+        class _OOMMmap(_mmap.mmap):
+            def resize(self, _nl):
+                raise OSError("simulated mmap ENOMEM")
+
+        mem3 = process.FlatMemory(backend="mmap")
+        mem3._release_views()
+        mem3.buf.close()
+        mem3.buf = _OOMMmap(-1, 1 << 20, flags=_mmap.MAP_PRIVATE | _mmap.MAP_ANONYMOUS)
+        mem3._build_views()
+        mem3.i32[64 >> 2] = 888
+        assert mem3.reserve((1 << 20) + 1) is False
+        assert len(mem3.buf) == (1 << 20)
+        assert mem3.i32[64 >> 2] == 888
+        mem3.close()
+
+    # Stress malloc growth on ProcessRuntime + calloc after free & re-malloc returns zeroes
     process.reset_runtime()
     rt = process.get_runtime()
+    p_dirty = rt.heap.malloc(256)
+    rt.mem.write_bytes(p_dirty, b"\xAA" * 256)
+    rt.heap.free(p_dirty)
+    p_clean = rt.heap.calloc(64, 4)
+    assert rt.mem.read_bytes(p_clean, 256) == b"\x00" * 256
+    rt.heap.free(p_clean)
+
     ptrs = [rt.heap.malloc(4096) for _ in range(400)]
     rt.mem.i64[ptrs[-1] >> 3] = 0x11223344556677
     assert rt.mem.i64[ptrs[-1] >> 3] == 0x11223344556677
     for p_item in ptrs:
         rt.heap.free(p_item)
     process.reset_runtime()
-    print("PASS test_flat_memory_views (pow2, registry, store ranges, SIGSEGV, OOM recovery)")
+    print(f"PASS test_flat_memory_views (mmap_supported={process._MMAP_SUPPORTED}, x1.5/64K, store ranges, SIGSEGV, OOM, calloc)")
 
 if __name__ == "__main__":
     test_libm_vs_gcc()

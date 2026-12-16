@@ -16,6 +16,11 @@ import struct
 import sys
 import types
 
+try:
+    import mmap
+except ImportError:
+    mmap = None  # type: ignore[assignment]
+
 from .alloc import TLSFHeap
 from .libc import Libc
 from .libm import Libm
@@ -33,17 +38,22 @@ _S_F64 = struct.Struct("<d")
 
 _ZERO_CHUNK = b"\x00" * (1 << 16)
 
-_VIEW_GLOBAL_MAP = (
-    ("_Vb", "i8"),
-    ("_Vh", "i16"),
-    ("_VH", "u16"),
-    ("_Vi", "i32"),
-    ("_VI", "u32"),
-    ("_Vq", "i64"),
-    ("_VQ", "u64"),
-    ("_Vf", "f32"),
-    ("_Vd", "f64"),
-)
+
+def _probe_mmap_resize() -> bool:
+    if mmap is None:
+        return False
+    try:
+        mm = mmap.mmap(-1, 1 << 16, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+        try:
+            mm.resize(1 << 17)
+        finally:
+            mm.close()
+        return True
+    except (AttributeError, OSError, ValueError, BufferError):
+        return False
+
+
+_MMAP_SUPPORTED = _probe_mmap_resize()
 
 
 def _pow2(n: int) -> int:
@@ -64,7 +74,10 @@ class MemoryFault(RuntimeError):
 
 
 class FlatMemory:
-    """Default flat bytearray memory adapter with power-of-2 growth (>= 2^20).
+    """Flat process memory adapter (anonymous MAP_PRIVATE mmap with resize, or bytearray fallback).
+
+    Initial size is a power of two >= 2^20; growth is x1.5 rounded up to 64 KiB.
+    Views live exclusively as attributes on FlatMemory (M.i32, M.buf, etc.).
 
     Store contract:
     - Narrowing/unsigned wrap to the target C type is ALWAYS performed by the compiler
@@ -77,6 +90,7 @@ class FlatMemory:
 
     __slots__ = (
         "buf",
+        "backend",
         "_base",
         "i8",
         "i16",
@@ -87,14 +101,30 @@ class FlatMemory:
         "u64",
         "f32",
         "f64",
-        "_mod_nss",
         "_on_error",
-        "_on_before_grow",
-        "_on_after_grow",
     )
 
-    def __init__(self, initial_size: int = 1 << 20, on_error=None):
-        self.buf = bytearray(_pow2(initial_size))
+    def __init__(self, initial_size: int = 1 << 20, on_error=None, backend: str | None = None):
+        size = _pow2(initial_size)
+        if backend is None:
+            env_backend = os.environ.get("LIBPY_MEM_BACKEND", "").strip().lower()
+            backend = env_backend if env_backend else ("mmap" if _MMAP_SUPPORTED else "bytearray")
+        if backend == "mmap":
+            if mmap is None:
+                self.buf = bytearray(size)
+                self.backend = "bytearray"
+            else:
+                try:
+                    self.buf = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+                    self.backend = "mmap"
+                except (AttributeError, OSError, ValueError, BufferError):
+                    self.buf = bytearray(size)
+                    self.backend = "bytearray"
+        elif backend == "bytearray":
+            self.buf = bytearray(size)
+            self.backend = "bytearray"
+        else:
+            raise ValueError(f"unsupported FlatMemory backend: {backend!r}")
         self._base = None
         self.i8 = None
         self.i16 = None
@@ -105,10 +135,7 @@ class FlatMemory:
         self.u64 = None
         self.f32 = None
         self.f64 = None
-        self._mod_nss: list[dict] = []
         self._on_error = on_error
-        self._on_before_grow: list = []
-        self._on_after_grow: list = []
         self._build_views()
 
     def _build_views(self) -> None:
@@ -125,9 +152,6 @@ class FlatMemory:
         self.f64 = base.cast("d")
 
     def _release_views(self) -> None:
-        for ns in self._mod_nss:
-            for gname, _ in _VIEW_GLOBAL_MAP:
-                ns.pop(gname, None)
         for attr in ("i8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64"):
             mv = getattr(self, attr)
             setattr(self, attr, None)
@@ -137,65 +161,42 @@ class FlatMemory:
             self._base.release()
             self._base = None
 
-    def _bind_module(self, ns: dict) -> None:
-        ns["HEAP"] = self.buf
-        for gname, attr in _VIEW_GLOBAL_MAP:
-            ns[gname] = getattr(self, attr)
+    def close(self) -> None:
+        self._release_views()
+        if self.backend == "mmap" and self.buf is not None and not self.buf.closed:
+            self.buf.close()
 
-    def _rebind_all_modules(self) -> None:
-        for ns in self._mod_nss:
-            self._bind_module(ns)
-
-    def register_module(self, ns: dict) -> None:
-        """Register a module namespace dict to receive _Vb.._Vd globals on init and reserve()."""
-        if not any(existing is ns for existing in self._mod_nss):
-            self._mod_nss.append(ns)
-        self._bind_module(ns)
-
-    def unregister_module(self, ns: dict) -> None:
-        """Unregister a module namespace dict (e.g. on dlclose)."""
-        self._mod_nss = [existing for existing in self._mod_nss if existing is not ns]
-        for gname, _ in _VIEW_GLOBAL_MAP:
-            ns.pop(gname, None)
-        ns.pop("HEAP", None)
-
-    def add_grow_hooks(self, before_grow, after_grow) -> None:
-        if before_grow is not None:
-            self._on_before_grow.append(before_grow)
-        if after_grow is not None:
-            self._on_after_grow.append(after_grow)
-
-    def get_buf(self) -> bytearray:
+    def get_buf(self):
         return self.buf
 
     def reserve(self, need: int) -> bool:
         cur = len(self.buf)
         if need <= cur:
             return True
-        nl = _pow2(need)
-        for fn in self._on_before_grow:
-            fn()
+        nl = cur * 3 // 2
+        if nl < need:
+            nl = need
+        nl = (nl + 0xFFFF) & ~0xFFFF
         self._release_views()
-        try:
-            rem = nl - cur
-            chunk = _ZERO_CHUNK
-            clen = len(chunk)
-            while rem >= clen:
-                self.buf.extend(chunk)
-                rem -= clen
-            if rem > 0:
-                self.buf.extend(memoryview(chunk)[:rem])
-        except (MemoryError, BufferError, OverflowError):
-            del self.buf[cur:]
-            self._build_views()
-            self._rebind_all_modules()
-            for fn in self._on_after_grow:
-                fn()
-            return False
+        if self.backend == "mmap":
+            try:
+                self.buf.resize(nl)
+            except (OSError, ValueError, MemoryError, BufferError):
+                self._build_views()
+                return False
+        else:
+            try:
+                rem = nl - cur
+                chunk = _ZERO_CHUNK
+                clen = len(chunk)
+                while rem >= clen:
+                    self.buf.extend(chunk)
+                    rem -= clen
+            except (MemoryError, BufferError, OverflowError):
+                del self.buf[cur:]
+                self._build_views()
+                return False
         self._build_views()
-        self._rebind_all_modules()
-        for fn in self._on_after_grow:
-            fn()
         return True
 
     def _segfault(self, op: str, p: int, size: int = 0) -> None:
@@ -210,7 +211,7 @@ class FlatMemory:
         n = len(buf)
         if p <= 0 or p >= n:
             self._segfault("read_cstr", p, 1)
-        e = buf.find(0, p)
+        e = buf.find(b"\0", p)
         if e < 0:
             self._segfault("read_cstr(unterminated)", p, n - p)
         return bytes(buf[p:e])
@@ -369,4 +370,6 @@ def get_runtime(**kwargs) -> ProcessRuntime:
 
 def reset_runtime() -> None:
     """Clear the process-wide singleton (for isolated unit tests)."""
-    sys.modules.pop(_PROCESS_KEY, None)
+    mod = sys.modules.pop(_PROCESS_KEY, None)
+    if mod is not None and hasattr(mod, "runtime"):
+        mod.runtime.mem.close()
