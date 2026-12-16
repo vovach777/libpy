@@ -305,10 +305,279 @@ def test_libc_extras():
     print("PASS test_libc_extras (memmove, strpbrk, strerror, isalnum, include_dir)")
 
 
+
+
+def test_17_protos_and_runtime():
+    """Verify all 17 added C prototypes (types via gcc -nostdinc) and runtime values vs gcc."""
+    import os
+
+    inc = libpy.include_dir()
+
+    # 1. Compile-time signature verification against libpy/include headers only
+    proto_c = r"""
+#include <stdlib.h>
+#include <math.h>
+#include <string.h>
+#include <stdio.h>
+#include <ctype.h>
+
+void check_types(void) {
+    double (*p_strtod)(const char *, char **) = strtod;
+    unsigned long (*p_strtoul)(const char *, char **, int) = strtoul;
+    unsigned long long (*p_strtoull)(const char *, char **, int) = strtoull;
+    char *(*p_getenv)(const char *) = getenv;
+    char *(*p_realpath)(const char *, char *) = realpath;
+    void (*p_qsort)(void *, size_t, size_t, int (*)(const void *, const void *)) = qsort;
+    long double (*p_ldexpl)(long double, int) = ldexpl;
+    char *(*p_strcpy)(char *, const char *) = strcpy;
+    char *(*p_strcat)(char *, const char *) = strcat;
+    char *(*p_strrchr)(const char *, int) = strrchr;
+    char *(*p_strerror)(int) = strerror;
+    void *(*p_memmove)(void *, const void *, size_t) = memmove;
+    int (*p_memcmp)(const void *, const void *, size_t) = memcmp;
+    FILE *(*p_fdopen)(int, const char *) = fdopen;
+    int (*p_vfprintf)(FILE *, const char *, va_list) = vfprintf;
+    int (*p_vsnprintf)(char *, size_t, const char *, va_list) = vsnprintf;
+    int (*p_isalnum)(int) = isalnum;
+    (void)p_strtod; (void)p_strtoul; (void)p_strtoull; (void)p_getenv;
+    (void)p_realpath; (void)p_qsort; (void)p_ldexpl; (void)p_strcpy;
+    (void)p_strcat; (void)p_strrchr; (void)p_strerror; (void)p_memmove;
+    (void)p_memcmp; (void)p_fdopen; (void)p_vfprintf; (void)p_vsnprintf;
+    (void)p_isalnum;
+}
+"""
+    # 2. GCC reference program for numeric/string/stdlib values
+    ref_c = r"""
+#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <ctype.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdarg.h>
+#include <unistd.h>
+
+static uint64_t fbits(double d) { uint64_t b; memcpy(&b, &d, 8); return b; }
+
+static int cmp_i32(const void *a, const void *b) {
+    int x = *(const int *)a, y = *(const int *)b;
+    return (x > y) - (x < y);
+}
+
+static int wrap_vsnprintf(char *buf, size_t n, const char *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    int r = vsnprintf(buf, n, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+static int wrap_vfprintf(FILE *f, const char *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    int r = vfprintf(f, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+int main(void) {
+    char *ep = NULL;
+    double d1 = strtod("3.14159xyz", &ep);
+    printf("strtod1 %016llx %ld\n", (unsigned long long)fbits(d1), (long)(ep - "3.14159xyz"));
+    double d2 = strtod("-1.25e-3", NULL);
+    printf("strtod2 %016llx\n", (unsigned long long)fbits(d2));
+
+    errno = 0; double l1 = (double)ldexpl(1.5L, 4);
+    printf("ldexpl1 %016llx %d\n", (unsigned long long)fbits(l1), errno);
+    errno = 0; double l2 = (double)ldexpl(-0.75L, -3);
+    printf("ldexpl2 %016llx %d\n", (unsigned long long)fbits(l2), errno);
+
+    errno = 0; unsigned long ul1 = strtoul("4294967295rest", &ep, 10);
+    printf("strtoul1 %lu %d\n", ul1, errno);
+    errno = 0; unsigned long long ull1 = strtoull("18446744073709551615", NULL, 10);
+    printf("strtoull1 %llu %d\n", ull1, errno);
+    errno = 0; unsigned long long ull2 = strtoull("0xdeadbeefcafebabe", NULL, 0);
+    printf("strtoull2 %llu %d\n", ull2, errno);
+    errno = 0; unsigned long long ull3 = strtoull("18446744073709551616", NULL, 10);
+    printf("strtoull_ovf %llu %d\n", ull3, errno);
+
+    char buf[64];
+    strcpy(buf, "foo");
+    strcat(buf, "_bar_foo");
+    char *rr = strrchr(buf, 'f');
+    printf("str %s %ld\n", buf, (long)(rr - buf));
+    printf("memcmp %d %d\n", memcmp("abc", "abd", 3) < 0 ? -1 : 1, memcmp("abc", "abc", 3));
+
+    int arr[5] = {42, -5, 17, 0, 9};
+    qsort(arr, 5, sizeof(int), cmp_i32);
+    printf("qsort %d %d %d %d %d\n", arr[0], arr[1], arr[2], arr[3], arr[4]);
+
+    char vbuf[32];
+    int vn = wrap_vsnprintf(vbuf, sizeof(vbuf), "%s=%d", "ans", 42);
+    printf("vsnprintf %d %s\n", vn, vbuf);
+
+    int fds[2];
+    if (pipe(fds) == 0) {
+        FILE *fp = fdopen(fds[1], "w");
+        int wn = wrap_vfprintf(fp, "hi:%d", 7);
+        fclose(fp);
+        char rbuf[16] = {0};
+        ssize_t rn = read(fds[0], rbuf, sizeof(rbuf) - 1);
+        close(fds[0]);
+        printf("fdopen_vfprintf %d %ld %s\n", wn, (long)rn, rbuf);
+    }
+
+    printf("isalnum %d %d %d %d\n",
+           !!isalnum('A'), !!isalnum('z'), !!isalnum('5'), !!isalnum('-'));
+    return 0;
+}
+"""
+    with tempfile.TemporaryDirectory() as td:
+        proto_src = Path(td) / "protos.c"
+        proto_src.write_text(proto_c)
+        r = subprocess.run(
+            [
+                "gcc", "-fsyntax-only", "-nostdinc", f"-I{inc}",
+                "-Werror=implicit-function-declaration",
+                "-Werror=incompatible-pointer-types",
+                "-Wall", str(proto_src),
+            ],
+            capture_output=True, text=True,
+        )
+        assert r.returncode == 0, f"header proto check failed:\n{r.stderr}"
+
+        ref_src = Path(td) / "ref.c"
+        ref_bin = Path(td) / "ref"
+        ref_src.write_text(ref_c)
+        subprocess.run(["gcc", "-O2", str(ref_src), "-lm", "-o", str(ref_bin)], check=True)
+        out = subprocess.check_output([str(ref_bin)], text=True)
+        ref = {}
+        for line in out.strip().splitlines():
+            parts = line.split(" ", 1)
+            ref[parts[0]] = parts[1]
+
+        # 3. Verify all 17 functions in LibPy runtime against gcc reference
+        process.reset_runtime()
+        rt = process.get_runtime()
+        lc, lm, io = rt.libc, rt.libm, rt.stdio
+        mem = rt.mem
+
+        def cstr(s: bytes) -> int:
+            ptr = rt.heap.malloc(len(s) + 1)
+            mem.write_bytes(ptr, s + b"\x00")
+            return ptr
+
+        # strtod
+        s1 = cstr(b"3.14159xyz")
+        ep_p = rt.heap.malloc(8)
+        d1 = lc.strtod(s1, ep_p)
+        end1 = struct.unpack("<Q", mem.read_bytes(ep_p, 8))[0]
+        assert f"{f64_bits(d1):016x} {end1 - s1}" == ref["strtod1"]
+        s2 = cstr(b"-1.25e-3")
+        assert f"{f64_bits(lc.strtod(s2, 0)):016x}" == ref["strtod2"]
+
+        # ldexpl
+        rt.set_errno(0)
+        l1 = lm.ldexpl(1.5, 4)
+        assert f"{f64_bits(l1):016x} {rt.errno}" == ref["ldexpl1"]
+        rt.set_errno(0)
+        l2 = lm.ldexpl(-0.75, -3)
+        assert f"{f64_bits(l2):016x} {rt.errno}" == ref["ldexpl2"]
+        rt.set_errno(0)
+        lovf = lm.ldexpl(1.0, 2000)
+        assert math.isinf(lovf) and rt.errno == 34
+
+        # strtoul / strtoull (including ERANGE overflow)
+        rt.set_errno(0)
+        su1 = cstr(b"4294967295rest")
+        ul1 = lc.strtoul(su1, ep_p, 10)
+        assert f"{ul1} {rt.errno}" == ref["strtoul1"]
+        assert struct.unpack("<Q", mem.read_bytes(ep_p, 8))[0] == su1 + 10
+
+        rt.set_errno(0)
+        ull1 = lc.strtoull(cstr(b"18446744073709551615"), 0, 10)
+        assert f"{ull1} {rt.errno}" == ref["strtoull1"]
+        rt.set_errno(0)
+        ull2 = lc.strtoull(cstr(b"0xdeadbeefcafebabe"), 0, 0)
+        assert f"{ull2} {rt.errno}" == ref["strtoull2"]
+        rt.set_errno(0)
+        ull3 = lc.strtoull(cstr(b"18446744073709551616"), 0, 10)
+        assert f"{ull3} {rt.errno}" == ref["strtoull_ovf"]
+
+        # getenv
+        os.environ["LIBPY_TEST_ENV_17"] = "hello_17"
+        gp = lc.getenv(cstr(b"LIBPY_TEST_ENV_17"))
+        assert gp != 0 and mem.read_cstr(gp) == b"hello_17"
+        assert lc.getenv(cstr(b"LIBPY_TEST_ENV_NONEXISTENT_XYZ")) == 0
+        del os.environ["LIBPY_TEST_ENV_17"]
+
+        # realpath
+        rp_buf = rt.heap.malloc(4096)
+        rp_ret = lc.realpath(cstr(td.encode("utf-8")), rp_buf)
+        assert rp_ret == rp_buf
+        assert mem.read_cstr(rp_ret).decode("utf-8") == os.path.realpath(td)
+
+        # strcpy, strcat, strrchr, strerror, memmove, memcmp
+        buf = rt.heap.malloc(64)
+        assert lc.strcpy(buf, cstr(b"foo")) == buf
+        assert lc.strcat(buf, cstr(b"_bar_foo")) == buf
+        rr = lc.strrchr(buf, ord("f"))
+        assert f"{mem.read_cstr(buf).decode()} {rr - buf}" == ref["str"]
+        assert lc.strrchr(buf, ord("Z")) == 0
+        assert len(mem.read_cstr(lc.strerror(2))) > 0
+
+        mm = rt.heap.malloc(16)
+        mem.write_bytes(mm, b"123456\x00")
+        assert lc.memmove(mm + 2, mm, 4) == mm + 2
+        assert mem.read_bytes(mm, 6) == b"121234"
+        mc1 = -1 if lc.memcmp(cstr(b"abc"), cstr(b"abd"), 3) < 0 else 1
+        mc2 = lc.memcmp(cstr(b"abc"), cstr(b"abc"), 3)
+        assert f"{mc1} {mc2}" == ref["memcmp"]
+
+        # qsort
+        arr_p = rt.heap.malloc(5 * 4)
+        mem.write_bytes(arr_p, struct.pack("<5i", 42, -5, 17, 0, 9))
+        def py_cmp(pa, pb):
+            x = struct.unpack("<i", mem.read_bytes(pa, 4))[0]
+            y = struct.unpack("<i", mem.read_bytes(pb, 4))[0]
+            return (x > y) - (x < y)
+        lc.qsort(arr_p, 5, 4, py_cmp)
+        sorted_vals = struct.unpack("<5i", mem.read_bytes(arr_p, 20))
+        assert " ".join(str(v) for v in sorted_vals) == ref["qsort"]
+
+        # vsnprintf (va_list is an array of 8-byte slots in guest memory)
+        vbuf = rt.heap.malloc(32)
+        va1 = rt.heap.malloc(16)
+        mem.write_bytes(va1, struct.pack("<2q", cstr(b"ans"), 42))
+        vn = io.vsnprintf(vbuf, 32, cstr(b"%s=%d"), va1)
+        assert f"{vn} {mem.read_cstr(vbuf).decode()}" == ref["vsnprintf"]
+
+        # fdopen + vfprintf
+        rfd, wfd = os.pipe()
+        fp = io.fdopen(wfd, cstr(b"w"))
+        assert fp != 0
+        va2 = rt.heap.malloc(8)
+        mem.write_bytes(va2, struct.pack("<q", 7))
+        wn = io.vfprintf(fp, cstr(b"hi:%d"), va2)
+        io.fclose(fp)
+        got = os.read(rfd, 32).decode()
+        os.close(rfd)
+        assert f"{wn} {len(got)} {got}" == ref["fdopen_vfprintf"]
+
+        # isalnum
+        ia = f"{int(bool(lc.isalnum(ord('A'))))} {int(bool(lc.isalnum(ord('z'))))} {int(bool(lc.isalnum(ord('5'))))} {int(bool(lc.isalnum(ord('-'))))}"
+        assert ia == ref["isalnum"]
+
+        process.reset_runtime()
+        print("PASS test_17_protos_and_runtime (all 17 headers + runtime verified vs gcc)")
+
+
 if __name__ == "__main__":
     test_libm_vs_gcc()
     test_tlsf_stress()
     test_dynamic_singleton()
     test_tree_shaking()
     test_libc_extras()
+    test_17_protos_and_runtime()
     print("ALL LIBPY TESTS OK")

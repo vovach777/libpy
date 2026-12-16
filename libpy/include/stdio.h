@@ -1,5 +1,6 @@
 #ifndef _PCC_PY_STDIO_H
 #define _PCC_PY_STDIO_H
+#include <stdarg.h>
 #ifndef _SIZE_T_DEFINED
 #define _SIZE_T_DEFINED
 typedef unsigned long size_t;
@@ -48,4 +49,7 @@ void clearerr(FILE *f);
 int fseek(FILE *f, long off, int whence);
 long ftell(FILE *f);
 void rewind(FILE *f);
+FILE *fdopen(int fd, const char *mode);
+int vfprintf(FILE *f, const char *fmt, va_list ap);
+int vsnprintf(char *buf, size_t n, const char *fmt, va_list ap);
 #endif

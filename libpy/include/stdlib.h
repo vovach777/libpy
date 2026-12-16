@@ -11,4 +11,10 @@ void *realloc(void *p, unsigned long n);
 void free(void *p);
 void exit(int n);
 int atoi(char *s);
+double strtod(const char *s, char **endp);
+unsigned long strtoul(const char *s, char **endp, int base);
+unsigned long long strtoull(const char *s, char **endp, int base);
+char *getenv(const char *name);
+char *realpath(const char *path, char *resolved_path);
+void qsort(void *base, size_t nmemb, size_t size, int (*compar)(const void *, const void *));
 #endif

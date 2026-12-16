@@ -367,6 +367,9 @@ def modf_pair(x: float) -> tuple[float, float]:
     return math.modf(xf)
 
 
+ldexpl = ldexp
+
+
 def fmin(x: float, y: float, on_errno=None) -> float:
     a = float(x)
     b = float(y)
@@ -447,6 +450,7 @@ class Libm:
     def fmod(self, x, y): return fmod(x, y, self._on_errno)
     def remainder(self, x, y): return remainder(x, y, self._on_errno)
     def ldexp(self, x, e): return ldexp(x, e, self._on_errno)
+    def ldexpl(self, x, e): return ldexp(x, e, self._on_errno)
     def fmin(self, x, y): return fmin(x, y, self._on_errno)
     def fmax(self, x, y): return fmax(x, y, self._on_errno)
     def isnan(self, x): return isnan(x)

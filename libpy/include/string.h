@@ -15,4 +15,10 @@ long strtol(char *s, char **endp, int base);
 long long strtoll(char *s, char **endp, int base);
 void *memcpy(void *d, void *s, unsigned long n);
 void *memset(void *d, int c, unsigned long n);
+char *strcpy(char *d, const char *s);
+char *strcat(char *d, const char *s);
+char *strrchr(const char *s, int c);
+char *strerror(int errnum);
+void *memmove(void *d, const void *s, size_t n);
+int memcmp(const void *a, const void *b, size_t n);
 #endif

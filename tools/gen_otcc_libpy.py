@@ -56,7 +56,7 @@ LIBM_FUNCS = [
     "sinh", "cosh", "tanh", "exp", "exp2", "expm1",
     "log", "log10", "log2", "log1p", "pow", "sqrt", "cbrt",
     "hypot", "fabs", "copysign", "floor", "ceil", "trunc", "round",
-    "fmod", "remainder", "ldexp", "fmin", "fmax",
+    "fmod", "remainder", "ldexp", "ldexpl", "fmin", "fmax",
     "isnan", "isinf", "isfinite", "signbit",
 ]
 

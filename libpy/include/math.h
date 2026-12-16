@@ -29,4 +29,5 @@ double ceil(double x);
 double fmod(double x, double y);
 double hypot(double x, double y);
 double ldexp(double x, int e);
+long double ldexpl(long double x, int e);
 #endif

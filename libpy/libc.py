@@ -793,6 +793,9 @@ class Libc:
                 self._set_errno(34)
                 return -(1 << 63)
             return val
+        if abs(val) > 0xffffffffffffffff:
+            self._set_errno(34)
+            return 0xffffffffffffffff
         return val & 0xffffffffffffffff
 
     def strtol(self, p, endp=0, base=10):
