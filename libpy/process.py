@@ -40,7 +40,7 @@ _ZERO_CHUNK = b"\x00" * (1 << 16)
 
 
 def _probe_mmap_resize() -> bool:
-    if mmap is None:
+    if not sys.platform.startswith("linux") or mmap is None:
         return False
     try:
         mm = mmap.mmap(-1, 1 << 16, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
@@ -49,7 +49,7 @@ def _probe_mmap_resize() -> bool:
         finally:
             mm.close()
         return True
-    except (AttributeError, OSError, ValueError, BufferError):
+    except (AttributeError, OSError, ValueError, BufferError, SystemError):
         return False
 
 
@@ -110,14 +110,14 @@ class FlatMemory:
             env_backend = os.environ.get("LIBPY_MEM_BACKEND", "").strip().lower()
             backend = env_backend if env_backend else ("mmap" if _MMAP_SUPPORTED else "bytearray")
         if backend == "mmap":
-            if mmap is None:
+            if not sys.platform.startswith("linux") or mmap is None:
                 self.buf = bytearray(size)
                 self.backend = "bytearray"
             else:
                 try:
                     self.buf = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
                     self.backend = "mmap"
-                except (AttributeError, OSError, ValueError, BufferError):
+                except (AttributeError, OSError, ValueError, BufferError, SystemError):
                     self.buf = bytearray(size)
                     self.backend = "bytearray"
         elif backend == "bytearray":
@@ -181,7 +181,7 @@ class FlatMemory:
         if self.backend == "mmap":
             try:
                 self.buf.resize(nl)
-            except (OSError, ValueError, MemoryError, BufferError):
+            except (OSError, ValueError, MemoryError, BufferError, SystemError):
                 self._build_views()
                 return False
         else:
