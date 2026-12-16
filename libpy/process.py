@@ -22,19 +22,91 @@ from .libm import Libm
 from .stdio import Stdio
 
 _PROCESS_KEY = "libpy._process"
-_S_F64 = struct.Struct("<d")
+_S_I16 = struct.Struct("<h")
+_S_U16 = struct.Struct("<H")
 _S_I32 = struct.Struct("<i")
+_S_U32 = struct.Struct("<I")
+_S_I64 = struct.Struct("<q")
+_S_U64 = struct.Struct("<Q")
+_S_F32 = struct.Struct("<f")
+_S_F64 = struct.Struct("<d")
 
 
 class FlatMemory:
-    """Default flat bytearray memory adapter with geometric x1.5 growth and view hooks."""
+    """Default flat bytearray memory adapter with geometric x1.5 growth,
+    isolated aligned memoryview slots (i8..f64), unaligned Struct helpers, and legacy hooks."""
 
-    __slots__ = ("buf", "_on_before_grow", "_on_after_grow")
+    __slots__ = (
+        "buf",
+        "_base",
+        "_slices",
+        "i8",
+        "i16",
+        "u16",
+        "i32",
+        "u32",
+        "i64",
+        "u64",
+        "f32",
+        "f64",
+        "_on_before_grow",
+        "_on_after_grow",
+    )
 
     def __init__(self, initial_size: int = 1 << 20):
         self.buf = bytearray(initial_size)
+        self._base = None
+        self._slices: list = []
+        self.i8 = None
+        self.i16 = None
+        self.u16 = None
+        self.i32 = None
+        self.u32 = None
+        self.i64 = None
+        self.u64 = None
+        self.f32 = None
+        self.f64 = None
         self._on_before_grow: list = []
         self._on_after_grow: list = []
+        self._build_views()
+
+    def _build_views(self) -> None:
+        base = memoryview(self.buf)
+        n = len(self.buf)
+        slices: list = []
+
+        def cast_aligned(fmt: str, sz: int):
+            rem = n % sz
+            if rem:
+                sl = base[: n - rem]
+                slices.append(sl)
+                return sl.cast(fmt)
+            return base.cast(fmt)
+
+        self._base = base
+        self._slices = slices
+        self.i8 = base.cast("b")
+        self.i16 = cast_aligned("h", 2)
+        self.u16 = cast_aligned("H", 2)
+        self.i32 = cast_aligned("i", 4)
+        self.u32 = cast_aligned("I", 4)
+        self.i64 = cast_aligned("q", 8)
+        self.u64 = cast_aligned("Q", 8)
+        self.f32 = cast_aligned("f", 4)
+        self.f64 = cast_aligned("d", 8)
+
+    def _release_views(self) -> None:
+        for attr in ("i8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64"):
+            mv = getattr(self, attr)
+            setattr(self, attr, None)
+            if mv is not None:
+                mv.release()
+        for sl in reversed(self._slices):
+            sl.release()
+        self._slices.clear()
+        if self._base is not None:
+            self._base.release()
+            self._base = None
 
     def add_grow_hooks(self, before_grow, after_grow) -> None:
         if before_grow is not None:
@@ -52,9 +124,12 @@ class FlatMemory:
         nl = cur * 3 // 2
         if nl < need:
             nl = need
+        nl = (nl + 7) & ~7
         for fn in self._on_before_grow:
             fn()
+        self._release_views()
         self.buf.extend(bytes(nl - cur))
+        self._build_views()
         for fn in self._on_after_grow:
             fn()
         return True
@@ -80,6 +155,67 @@ class FlatMemory:
 
     def write_i32(self, p: int, v: int) -> None:
         _S_I32.pack_into(self.buf, p, v)
+
+    # Unaligned load/store primitives (__builtin_unaligned_rd / __builtin_unaligned_wr)
+    def rd_u_i8(self, p: int) -> int:
+        return self.i8[p]
+
+    def wr_u_i8(self, p: int, v: int) -> None:
+        self.i8[p] = v
+
+    def rd_u_u8(self, p: int) -> int:
+        return self.buf[p]
+
+    def wr_u_u8(self, p: int, v: int) -> None:
+        self.buf[p] = v & 0xFF
+
+    def rd_u_i16(self, p: int) -> int:
+        return _S_I16.unpack_from(self.buf, p)[0]
+
+    def wr_u_i16(self, p: int, v: int) -> None:
+        _S_I16.pack_into(self.buf, p, v)
+
+    def rd_u_u16(self, p: int) -> int:
+        return _S_U16.unpack_from(self.buf, p)[0]
+
+    def wr_u_u16(self, p: int, v: int) -> None:
+        _S_U16.pack_into(self.buf, p, v)
+
+    def rd_u_i32(self, p: int) -> int:
+        return _S_I32.unpack_from(self.buf, p)[0]
+
+    def wr_u_i32(self, p: int, v: int) -> None:
+        _S_I32.pack_into(self.buf, p, v)
+
+    def rd_u_u32(self, p: int) -> int:
+        return _S_U32.unpack_from(self.buf, p)[0]
+
+    def wr_u_u32(self, p: int, v: int) -> None:
+        _S_U32.pack_into(self.buf, p, v)
+
+    def rd_u_i64(self, p: int) -> int:
+        return _S_I64.unpack_from(self.buf, p)[0]
+
+    def wr_u_i64(self, p: int, v: int) -> None:
+        _S_I64.pack_into(self.buf, p, v)
+
+    def rd_u_u64(self, p: int) -> int:
+        return _S_U64.unpack_from(self.buf, p)[0]
+
+    def wr_u_u64(self, p: int, v: int) -> None:
+        _S_U64.pack_into(self.buf, p, v)
+
+    def rd_u_f32(self, p: int) -> float:
+        return _S_F32.unpack_from(self.buf, p)[0]
+
+    def wr_u_f32(self, p: int, v: float) -> None:
+        _S_F32.pack_into(self.buf, p, v)
+
+    def rd_u_f64(self, p: int) -> float:
+        return _S_F64.unpack_from(self.buf, p)[0]
+
+    def wr_u_f64(self, p: int, v: float) -> None:
+        _S_F64.pack_into(self.buf, p, v)
 
 
 class ProcessRuntime:

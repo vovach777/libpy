@@ -712,6 +712,78 @@ def test_glibc_cross_include():
     print(f"PASS test_glibc_cross_include ({len(pub_headers)} headers, 0 unexpected errors, whitelist={wl_rules} rules / {whitelisted_hits} hits)")
 
 
+
+
+def test_flat_memory_views():
+    """Verify FlatMemory aligned memoryview slots, grow without BufferError, and unaligned Struct ops."""
+    mem = process.FlatMemory(initial_size=64)
+    # 1. Aligned slots across all types
+    mem.i8[8] = -128
+    assert mem.i8[8] == -128 and mem.buf[8] == 0x80
+    mem.buf[9] = 255
+    assert mem.buf[9] == 255 and mem.i8[9] == -1
+
+    mem.i16[10 >> 1] = -32768
+    mem.u16[12 >> 1] = 0xBEEF
+    assert mem.i16[10 >> 1] == -32768 and mem.u16[12 >> 1] == 0xBEEF
+
+    mem.i32[16 >> 2] = -2147483648
+    mem.u32[20 >> 2] = 0xDEADBEEF
+    assert mem.i32[16 >> 2] == -2147483648 and mem.u32[20 >> 2] == 0xDEADBEEF
+
+    mem.i64[24 >> 3] = -(1 << 63)
+    mem.u64[32 >> 3] = 0xCAFEBABE12345678
+    assert mem.i64[24 >> 3] == -(1 << 63) and mem.u64[32 >> 3] == 0xCAFEBABE12345678
+
+    mem.f32[40 >> 2] = 1.5
+    mem.f64[48 >> 3] = -3.25
+    assert mem.f32[40 >> 2] == 1.5 and mem.f64[48 >> 3] == -3.25
+
+    # 2. Legacy hooks + reserve growth beyond initial_size without BufferError
+    hook_log = []
+    mem.add_grow_hooks(lambda: hook_log.append("pre"), lambda: hook_log.append("post"))
+    assert mem.reserve(4096)
+    assert hook_log == ["pre", "post"]
+    assert len(mem.buf) >= 4096
+    assert mem.u64[32 >> 3] == 0xCAFEBABE12345678
+    mem.i32[4000 >> 2] = 123456789
+    assert mem.i32[4000 >> 2] == 123456789
+
+    # 3. Unaligned rd/wr at odd offsets
+    base = 1001
+    mem.wr_u_i8(base, -42)
+    assert mem.rd_u_i8(base) == -42
+    mem.wr_u_u8(base + 1, 0xFE)
+    assert mem.rd_u_u8(base + 1) == 0xFE
+    mem.wr_u_i16(base + 3, -12345)
+    assert mem.rd_u_i16(base + 3) == -12345
+    mem.wr_u_u16(base + 5, 0xABCD)
+    assert mem.rd_u_u16(base + 5) == 0xABCD
+    mem.wr_u_i32(base + 7, -987654321)
+    assert mem.rd_u_i32(base + 7) == -987654321
+    mem.wr_u_u32(base + 11, 0x87654321)
+    assert mem.rd_u_u32(base + 11) == 0x87654321
+    mem.wr_u_i64(base + 15, -(1 << 60) + 7)
+    assert mem.rd_u_i64(base + 15) == -(1 << 60) + 7
+    mem.wr_u_u64(base + 23, 0x0123456789ABCDEF)
+    assert mem.rd_u_u64(base + 23) == 0x0123456789ABCDEF
+    mem.wr_u_f32(base + 31, 2.25)
+    assert mem.rd_u_f32(base + 31) == 2.25
+    mem.wr_u_f64(base + 35, 6.5)
+    assert mem.rd_u_f64(base + 35) == 6.5
+
+    # 4. Stress malloc growth on ProcessRuntime while views are active
+    process.reset_runtime()
+    rt = process.get_runtime()
+    ptrs = [rt.heap.malloc(4096) for _ in range(400)]
+    rt.mem.i64[ptrs[-1] >> 3] = 0x11223344556677
+    assert rt.mem.i64[ptrs[-1] >> 3] == 0x11223344556677
+    for p_item in ptrs:
+        rt.heap.free(p_item)
+    process.reset_runtime()
+    print("PASS test_flat_memory_views (aligned slots, grow without BufferError, unaligned Struct)")
+
+
 if __name__ == "__main__":
     test_libm_vs_gcc()
     test_tlsf_stress()
@@ -721,4 +793,5 @@ if __name__ == "__main__":
     test_17_protos_and_runtime()
     test_api_headers()
     test_glibc_cross_include()
+    test_flat_memory_views()
     print("ALL LIBPY TESTS OK")
