@@ -573,6 +573,145 @@ int main(void) {
         print("PASS test_17_protos_and_runtime (all 17 headers + runtime verified vs gcc)")
 
 
+
+
+def test_api_headers():
+    """Verifier #1: musl-style API tests (tests/api/*.c) with gcc -std=c11 -Werror and pccir-tcc."""
+    import re
+
+    inc = libpy.include_dir().resolve()
+    api_dir = Path(__file__).resolve().parent / "api"
+    pub_headers = sorted(
+        str(h.relative_to(inc)) for h in inc.rglob("*.h") if not h.name.startswith("_")
+    )
+    expected_tests = {h.replace("/", "_").replace(".h", ".c") for h in pub_headers}
+    actual_tests = {c.name for c in api_dir.glob("*.c")}
+    assert expected_tests == actual_tests, (
+        f"API test mismatch: missing={expected_tests - actual_tests}, extra={actual_tests - expected_tests}"
+    )
+
+    pccir = Path(__file__).resolve().parent.parent.parent / "tinycc" / "pccir-tcc"
+    has_pccir = pccir.is_file()
+    total_funcs = 0
+    counts = {}
+
+    with tempfile.TemporaryDirectory() as td:
+        for cfile in sorted(api_dir.glob("*.c")):
+            text = cfile.read_text(encoding="utf-8")
+            n_fn = len(re.findall(r"\(\*p_[A-Za-z0-9_]+\)\s*\(", text))
+            counts[cfile.stem] = n_fn
+            total_funcs += n_fn
+
+            r = subprocess.run(
+                ["gcc", "-std=c11", "-fsyntax-only", "-nostdinc", f"-I{inc}", "-Werror", str(cfile)],
+                capture_output=True, text=True,
+            )
+            assert r.returncode == 0, f"gcc API check failed for {cfile.name}:\n{r.stderr}"
+
+            if has_pccir:
+                r2 = subprocess.run(
+                    [str(pccir), "-nostdinc", f"-I{inc}", "-c", str(cfile), "-o", str(Path(td) / (cfile.stem + ".o"))],
+                    capture_output=True, text=True,
+                )
+                assert r2.returncode == 0, f"pccir-tcc API check failed for {cfile.name}:\n{r2.stderr}"
+
+    if has_pccir:
+        print(f"PASS test_api_headers ({len(actual_tests)} headers, {total_funcs} functions: gcc=0 errs, pccir-tcc=0 errs)")
+    else:
+        print(f"PASS test_api_headers ({len(actual_tests)} headers, {total_funcs} functions: gcc=0 errs; SKIP pccir-tcc: not found at {pccir})")
+
+
+def test_glibc_cross_include():
+    """Verifier #2: cross-include each libpy header after glibc <X.h> under _GNU_SOURCE -std=c11."""
+    inc = libpy.include_dir().resolve()
+    pub_headers = sorted(
+        str(h.relative_to(inc)) for h in inc.rglob("*.h") if not h.name.startswith("_")
+    )
+
+    # Whitelist of lawful implementation-defined differences vs glibc (x86_64 LP64).
+    # Note: stdio.h FILE* cascade is eliminated by -D_pcc_FILE=_IO_FILE so all 32 stdio
+    # prototypes are checked directly against glibc with 0 whitelisted entries.
+    WHITELIST = {
+        # C11 7.13: jmp_buf / sigjmp_buf representation is implementation-defined
+        # (glibc uses struct __jmp_buf_tag[1]; libpy uses long[8]), which cascades
+        # to the 6 setjmp/longjmp family declarations.
+        "setjmp.h": [
+            "conflicting types for \u2018jmp_buf\u2019",
+            "conflicting types for \u2018sigjmp_buf\u2019",
+            "conflicting types for \u2018_setjmp\u2019",
+            "conflicting types for \u2018longjmp\u2019",
+            "conflicting types for \u2018_longjmp\u2019",
+            "conflicting types for \u2018__sigsetjmp\u2019",
+            "conflicting types for \u2018siglongjmp\u2019",
+        ],
+        # C11 7.20.1.3: fastest minimum-width integer types (int_fast16/32_t) are
+        # implementation-defined (glibc uses 64-bit long on x86_64; libpy uses 32-bit int).
+        "stdint.h": [
+            "conflicting types for \u2018int_fast16_t\u2019",
+            "conflicting types for \u2018uint_fast16_t\u2019",
+            "conflicting types for \u2018int_fast32_t\u2019",
+            "conflicting types for \u2018uint_fast32_t\u2019",
+        ],
+        # POSIX: struct timeval / struct timezone layouts are owned by libpy's Python ABI;
+        # redefining them in the same TU as glibc cascades to gettimeofday.
+        "sys/time.h": [
+            "redefinition of \u2018struct timeval\u2019",
+            "redefinition of \u2018struct timezone\u2019",
+            "conflicting types for \u2018gettimeofday\u2019",
+        ],
+        # C11 7.27.1 / POSIX: struct tm and struct timespec layouts are owned by libpy's
+        # Python ABI; redefining them in the same TU as glibc cascades to functions taking them.
+        "time.h": [
+            "redefinition of \u2018struct tm\u2019",
+            "redefinition of \u2018struct timespec\u2019",
+            "conflicting types for \u2018localtime\u2019",
+            "conflicting types for \u2018gmtime\u2019",
+            "conflicting types for \u2018localtime_r\u2019",
+            "conflicting types for \u2018gmtime_r\u2019",
+            "conflicting types for \u2018mktime\u2019",
+            "conflicting types for \u2018asctime\u2019",
+            "conflicting types for \u2018strftime\u2019",
+            "conflicting types for \u2018nanosleep\u2019",
+            "conflicting types for \u2018clock_gettime\u2019",
+        ],
+    }
+
+    whitelisted_hits = 0
+    unexpected = []
+    with tempfile.TemporaryDirectory() as td:
+        for h in pub_headers:
+            abs_h = inc / h
+            extra = []
+            undefs = ""
+            if h == "ctype.h":
+                # glibc defines isalpha/isdigit/isalnum as macros; undef before redeclaring
+                undefs = "#undef isalpha\n#undef isdigit\n#undef isalnum\n"
+            elif h == "stdio.h":
+                # Map libpy's opaque FILE tag to glibc's _IO_FILE to verify all 32 stdio
+                # prototypes directly without FILE* cascade
+                extra = ["-D_pcc_FILE=_IO_FILE"]
+            cpath = Path(td) / (h.replace("/", "_") + ".c")
+            cpath.write_text(f'#define _GNU_SOURCE\n#include <{h}>\n{undefs}#include "{abs_h}"\n')
+            r = subprocess.run(
+                ["gcc", "-std=c11", "-fsyntax-only", *extra, str(cpath)],
+                capture_output=True, text=True,
+            )
+            allowed = WHITELIST.get(h, [])
+            for ln in r.stderr.splitlines():
+                if ": error:" not in ln:
+                    continue
+                # Normalize ASCII quotes in case locale is C
+                norm = ln.replace("'", "\u2018")
+                if any(pat in ln or pat.replace("\u2018", "'").replace("\u2019", "'") in ln or pat in norm for pat in allowed):
+                    whitelisted_hits += 1
+                else:
+                    unexpected.append(f"{h}: {ln}")
+
+    assert not unexpected, "Unexpected glibc cross-include errors:\n" + "\n".join(unexpected)
+    wl_rules = sum(len(v) for v in WHITELIST.values())
+    print(f"PASS test_glibc_cross_include ({len(pub_headers)} headers, 0 unexpected errors, whitelist={wl_rules} rules / {whitelisted_hits} hits)")
+
+
 if __name__ == "__main__":
     test_libm_vs_gcc()
     test_tlsf_stress()
@@ -580,4 +719,6 @@ if __name__ == "__main__":
     test_tree_shaking()
     test_libc_extras()
     test_17_protos_and_runtime()
+    test_api_headers()
+    test_glibc_cross_include()
     print("ALL LIBPY TESTS OK")

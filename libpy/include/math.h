@@ -2,11 +2,21 @@
 #define _PCC_PY_MATH_H
 /* libm цели python: обёртки над math Питона с семантикой C
  * (NaN/inf вместо исключений), см. emit_runtime в cc2/cc2.python.c */
+#ifndef M_PI
 #define M_PI 3.14159265358979323846
+#endif
+#ifndef M_E
 #define M_E 2.7182818284590452354
+#endif
+#ifndef HUGE_VAL
 #define HUGE_VAL (1e300*1e300)
+#endif
+#ifndef INFINITY
 #define INFINITY (1e300*1e300)
+#endif
+#ifndef NAN
 #define NAN (INFINITY-INFINITY)
+#endif
 double sin(double x);
 double cos(double x);
 double tan(double x);

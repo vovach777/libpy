@@ -1,16 +1,18 @@
 #ifndef _PCC_PY_STDLIB_H
 #define _PCC_PY_STDLIB_H
-#ifndef _SIZE_T_DEFINED
-#define _SIZE_T_DEFINED
-typedef unsigned long size_t;
+#include "_types.h"
+#ifndef EXIT_SUCCESS
+#define EXIT_SUCCESS 0
+#define EXIT_FAILURE 1
 #endif
-#define NULL 0
-void *malloc(unsigned long n);
-void *calloc(unsigned long n, unsigned long sz);
-void *realloc(void *p, unsigned long n);
+void *malloc(size_t n);
+void *calloc(size_t n, size_t sz);
+void *realloc(void *p, size_t n);
 void free(void *p);
 void exit(int n);
-int atoi(char *s);
+int atoi(const char *s);
+long strtol(const char *s, char **endp, int base);
+long long strtoll(const char *s, char **endp, int base);
 double strtod(const char *s, char **endp);
 unsigned long strtoul(const char *s, char **endp, int base);
 unsigned long long strtoull(const char *s, char **endp, int base);
