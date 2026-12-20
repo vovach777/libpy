@@ -62,4 +62,5 @@ void rewind(FILE *f);
 FILE *fdopen(int fd, const char *mode);
 int vfprintf(FILE *f, const char *fmt, va_list ap);
 int vsnprintf(char *buf, size_t n, const char *fmt, va_list ap);
+int remove(const char *path);
 #endif

@@ -300,9 +300,39 @@ def test_libc_extras():
     assert isinstance(libpy.__version__, str) and libpy.__version__ == "0.1.0"
     inc = libpy.include_dir()
     assert (inc / "stdio.h").is_file() and (inc / "errno.h").is_file() and (inc / "setjmp.h").is_file()
+    # memchr
+    assert lc.memchr(s, ord(","), 13) == s + 5
+    assert lc.memchr(s, ord("z"), 13) == 0
+    # readlink (symlink, truncation, ENOENT/EINVAL)
+    import errno as _errno, os as _os, struct as _struct, tempfile as _tf
+    with _tf.TemporaryDirectory() as _td:
+        _tgt = _os.path.join(_td, "target.txt")
+        _lnk = _os.path.join(_td, "sym.lnk")
+        _os.symlink(_tgt, _lnk)
+        _lp = rt.heap.malloc(len(_lnk) + 1)
+        _bp = rt.heap.malloc(256)
+        rt.mem.write_bytes(_lp, _lnk.encode("latin1") + b"\x00")
+        _n = lc.readlink(_lp, _bp, 256)
+        assert _n == len(_tgt) and rt.mem.read_bytes(_bp, _n) == _tgt.encode("latin1")
+        _n2 = lc.readlink(_lp, _bp, 4)
+        assert _n2 == 4 and rt.mem.read_bytes(_bp, 4) == _tgt[:4].encode("latin1")
+        _missing = _os.path.join(_td, "no_such_link")
+        _mp = rt.heap.malloc(len(_missing) + 1)
+        rt.mem.write_bytes(_mp, _missing.encode("latin1") + b"\x00")
+        _errp = lc.errno_location()
+        assert lc.readlink(_mp, _bp, 256) == -1
+        assert rt.errno == _errno.ENOENT and _struct.unpack('<i', rt.mem.read_bytes(_errp, 4))[0] == _errno.ENOENT
+        # execvp error path (ENOENT, returns -1 and sets errno)
+        _ep = rt.heap.malloc(64)
+        _av = rt.heap.malloc(16)
+        rt.mem.write_bytes(_ep, b"/nonexistent_libpy_execvp_bin\x00")
+        rt.mem.write_bytes(_av, _struct.pack('<QQ', _ep, 0))
+        assert lc.execvp(_ep, _av) == -1
+        assert _struct.unpack('<i', rt.mem.read_bytes(lc.errno_location(), 4))[0] == _errno.ENOENT
+        rt.heap.free(_lp); rt.heap.free(_bp); rt.heap.free(_mp); rt.heap.free(_ep); rt.heap.free(_av)
     rt.heap.free(p); rt.heap.free(s); rt.heap.free(acc)
     process.reset_runtime()
-    print("PASS test_libc_extras (memmove, strpbrk, strerror, isalnum, include_dir)")
+    print("PASS test_libc_extras (memmove, memchr, strpbrk, readlink, execvp, strerror, isalnum, include_dir)")
 
 
 

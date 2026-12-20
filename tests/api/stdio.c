@@ -39,6 +39,7 @@ void api_stdio(void) {
     FILE *(*p_fdopen)(int, const char *) = fdopen;
     int (*p_vfprintf)(FILE *restrict, const char *restrict, va_list) = vfprintf;
     int (*p_vsnprintf)(char *restrict, size_t, const char *restrict, va_list) = vsnprintf;
+    int (*p_remove)(const char *) = remove;
     (void)f0; (void)f1; (void)f2; (void)np;
     (void)p_printf; (void)p_fprintf; (void)p_sprintf; (void)p_snprintf;
     (void)p_sscanf; (void)p_putchar; (void)p_getchar; (void)p_puts;
@@ -47,5 +48,5 @@ void api_stdio(void) {
     (void)p_fputs; (void)p_fread; (void)p_fwrite; (void)p_fflush;
     (void)p_setvbuf; (void)p_setbuf; (void)p_setlinebuf; (void)p_feof;
     (void)p_ferror; (void)p_clearerr; (void)p_fseek; (void)p_ftell;
-    (void)p_rewind; (void)p_fdopen; (void)p_vfprintf; (void)p_vsnprintf;
+    (void)p_rewind; (void)p_fdopen; (void)p_vfprintf; (void)p_vsnprintf; (void)p_remove;
 }

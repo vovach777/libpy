@@ -648,6 +648,40 @@ class Libc:
         except OSError as e:
             return self._err(e)
 
+    def readlink(self, path, buf, bufsiz):
+        p = self._rc(path).decode("latin1")
+        try:
+            tgt = os.readlink(p).encode("latin1", "replace")
+        except OSError as e:
+            return self._err(e)
+        n = min(len(tgt), max(0, int(bufsiz)))
+        if n > 0:
+            self._wb(buf, tgt[:n])
+        return n
+
+    def execvp(self, file, argv):
+        fn = self._rc(file).decode("latin1")
+        args = []
+        ptr = int(argv)
+        if ptr:
+            while True:
+                ap = self._rint(ptr, 8, False)
+                if not ap:
+                    break
+                args.append(self._rc(ap).decode("latin1"))
+                ptr += 8
+        if not args:
+            args = [fn]
+        try:
+            self.stdio.flush_out()
+        except Exception:
+            pass
+        try:
+            os.execvp(fn, args)
+        except OSError as e:
+            return self._err(e)
+        return -1
+
     def fdopen(self, fd, mode):
         return self.stdio.fdopen(fd, self._rc(mode).decode("latin1"))
 

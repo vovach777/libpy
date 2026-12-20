@@ -19,8 +19,10 @@ void api_unistd(void) {
     int (*p_access)(const char *, int) = access;
     char *(*p_getcwd)(char *, size_t) = getcwd;
     void (*p__exit)(int) = _exit;
+    ssize_t (*p_readlink)(const char *, char *, size_t) = readlink;
+    int (*p_execvp)(const char *, char *const[]) = execvp;
     (void)p_write; (void)p_read; (void)p_usleep; (void)p_sleep;
     (void)p_getpid; (void)p_getppid; (void)p_getuid; (void)p_geteuid;
     (void)p_getgid; (void)p_isatty; (void)p_close; (void)p_lseek;
-    (void)p_unlink; (void)p_access; (void)p_getcwd; (void)p__exit;
+    (void)p_unlink; (void)p_access; (void)p_getcwd; (void)p__exit; (void)p_readlink; (void)p_execvp;
 }

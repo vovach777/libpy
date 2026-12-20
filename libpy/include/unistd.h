@@ -34,4 +34,6 @@ int unlink(const char *path);
 int access(const char *path, int mode);
 char *getcwd(char *buf, size_t size);
 void _exit(int code);
+ssize_t readlink(const char *path, char *buf, size_t bufsiz);
+int execvp(const char *file, char *const argv[]);
 #endif

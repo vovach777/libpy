@@ -17,9 +17,11 @@ void api_string(void) {
     char *(*p_strerror)(int) = strerror;
     void *(*p_memmove)(void *, const void *, size_t) = memmove;
     int (*p_memcmp)(const void *, const void *, size_t) = memcmp;
+    void *(*p_memchr)(const void *, int, size_t) = memchr;
+    char *(*p_strpbrk)(const char *, const char *) = strpbrk;
     (void)np;
     (void)p_strlen; (void)p_strcmp; (void)p_strncmp; (void)p_strchr;
     (void)p_strstr; (void)p_strcspn; (void)p_strdup; (void)p_memcpy;
     (void)p_memset; (void)p_strcpy; (void)p_strcat; (void)p_strrchr;
-    (void)p_strerror; (void)p_memmove; (void)p_memcmp;
+    (void)p_strerror; (void)p_memmove; (void)p_memcmp; (void)p_memchr; (void)p_strpbrk;
 }
