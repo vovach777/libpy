@@ -2,6 +2,12 @@
 #define _STDDEF_H
 #include "_types.h"
 typedef long ptrdiff_t;
+/* C11 7.19: the most-aligned scalar type of py313-cpython-libpy. With long double ==
+   double its alignment is 8 == the target MAX_ALIGN == the malloc() alignment. */
+typedef struct {
+    long long __max_align_ll;
+    long double __max_align_ld;
+} max_align_t;
 #ifndef offsetof
 #define offsetof(t, m) ((size_t)&((t *)0)->m)
 #endif

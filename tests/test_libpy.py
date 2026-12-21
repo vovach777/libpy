@@ -198,6 +198,24 @@ int main(void) {
     print(f"PASS test_libm_vs_gcc ({len(cases)} cases exact bit+errno parity)")
 
 
+def test_tlsf_align_and_memalign():
+    mem = process.FlatMemory(4096)
+    heap = alloc.TLSFHeap(mem.get_buf, mem.reserve, brk=64)
+    assert alloc.ALIGN == 8
+    a = heap.malloc(1)
+    b = heap.malloc(1)
+    assert a % 8 == 0 and b - a == 16, (a, b)  # 8-byte header + 8-byte payload granule
+    for al in (16, 32, 64, 4096):
+        q = heap.memalign(al, 40)
+        assert q % al == 0
+        mem.buf[q:q + 40] = b"x" * 40
+        r = heap.realloc(q, 100)
+        assert r % 8 == 0 and mem.buf[r:r + 40] == b"x" * 40
+        heap.free(r)
+    assert heap.memalign(24, 8) == 0  # not a power of two
+    print("PASS test_tlsf_align_and_memalign")
+
+
 def test_tlsf_stress():
     mem = process.FlatMemory(4096)
     heap = alloc.TLSFHeap(mem.get_buf, mem.reserve, brk=64)
@@ -210,7 +228,7 @@ def test_tlsf_stress():
             sz = rng.choice([0, 1, 7, 16, 24, 33, 64, 128, 300, 1024, 4096])
             fill = rng.randrange(1, 255)
             p = heap.malloc(sz) if step % 3 else heap.calloc(1, sz)
-            assert p != 0 and (p & 15) == 0
+            assert p != 0 and p % alloc.ALIGN == 0
             if step % 3 == 0 and sz > 0:
                 assert mem.buf[p : p + sz] == bytes(sz)
             if sz > 0:
@@ -223,7 +241,7 @@ def test_tlsf_stress():
                 assert mem.buf[p : p + sz] == bytes([fill]) * sz
             nsz = rng.choice([1, 15, 64, 500, 2048])
             q = heap.realloc(p, nsz)
-            assert q != 0 and (q & 15) == 0
+            assert q != 0 and q % alloc.ALIGN == 0
             keep = min(sz, nsz)
             if keep > 0:
                 assert mem.buf[q : q + keep] == bytes([fill]) * keep
@@ -954,6 +972,7 @@ def test_flat_memory_views():
 
 if __name__ == "__main__":
     test_libm_vs_gcc()
+    test_tlsf_align_and_memalign()
     test_tlsf_stress()
     test_dynamic_singleton()
     test_tree_shaking()

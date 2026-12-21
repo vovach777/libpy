@@ -7,10 +7,13 @@ Components:
 - `libpy.alloc`: TLSF O(1) heap allocator with immediate coalescing
 - `libpy.process`: process-wide shared runtime singleton via sys.modules
 - `libpy.bundle`: single-file tree-shaker for standalone .py builds
+- `libpy.memops`: memory access intrinsics (the only users of FlatMemory typed views)
+- `libpy.abi`: intrinsic/cfunc decorators and the inline-template table (abi_text)
 """
 
 __version__ = "0.1.0"
 
+from . import abi, memops
 from .alloc import TLSFHeap
 from .libc import CLOCKS_PER_SEC, TM_SIZE, Libc, LongJmp
 from .libm import EDOM, ERANGE, Libm

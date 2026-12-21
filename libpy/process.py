@@ -21,6 +21,7 @@ try:
 except ImportError:
     mmap = None  # type: ignore[assignment]
 
+from . import memops
 from .alloc import TLSFHeap
 from .libc import Libc
 from .libm import Libm
@@ -316,6 +317,7 @@ class ProcessRuntime:
         track_live: bool = False,
     ):
         self.mem = mem if mem is not None else FlatMemory(on_error=on_error)
+        memops.bind(self.mem)
         self.mlong = mlong
         self.errno = 0
         self.heap = TLSFHeap(self.mem.get_buf, self.mem.reserve, brk=brk, track_live=track_live)
