@@ -489,6 +489,190 @@ def remove(path):
     return _lc.remove(path)
 
 
+# ---------------------------------------------------------------- math (libm)
+# libpy.libm has the C99/glibc edge cases (+-0, inf, NaN, errno); a `float` function
+# rounds its result to binary32 here, as its C caller expects an f32 value.
+
+from . import libm as _m
+import array as _array
+
+_f32a = _array.array("f", [0.0])
+
+
+def _f32(x):
+    _f32a[0] = x
+    return _f32a[0]
+
+
+def _errno(code):
+    _lc.set_errno_mem(code)
+
+
+def _d1(fn):
+    def f(x):
+        return fn(x, _errno)
+    f.__name__ = f.__qualname__ = fn.__name__ + ''
+    return f
+
+
+def _d2(fn):
+    def f(x, y):
+        return fn(x, y, _errno)
+    f.__name__ = f.__qualname__ = fn.__name__ + ''
+    return f
+
+
+def _f1(fn):
+    def f(x):
+        return _f32(fn(x, _errno))
+    f.__name__ = f.__qualname__ = fn.__name__ + "f"
+    return f
+
+
+def _f2(fn):
+    def f(x, y):
+        return _f32(fn(x, y, _errno))
+    f.__name__ = f.__qualname__ = fn.__name__ + "f"
+    return f
+
+
+sin = cfunc(_d1(_m.sin))
+cos = cfunc(_d1(_m.cos))
+tan = cfunc(_d1(_m.tan))
+asin = cfunc(_d1(_m.asin))
+acos = cfunc(_d1(_m.acos))
+atan = cfunc(_d1(_m.atan))
+atan2 = cfunc(_d2(_m.atan2))
+sinh = cfunc(_d1(_m.sinh))
+cosh = cfunc(_d1(_m.cosh))
+tanh = cfunc(_d1(_m.tanh))
+exp = cfunc(_d1(_m.exp))
+exp2 = cfunc(_d1(_m.exp2))
+expm1 = cfunc(_d1(_m.expm1))
+log = cfunc(_d1(_m.log))
+log10 = cfunc(_d1(_m.log10))
+log2 = cfunc(_d1(_m.log2))
+log1p = cfunc(_d1(_m.log1p))
+pow = cfunc(_d2(_m.pow))
+sqrt = cfunc(_d1(_m.sqrt))
+cbrt = cfunc(_d1(_m.cbrt))
+hypot = cfunc(_d2(_m.hypot))
+fabs = cfunc(_d1(_m.fabs))
+copysign = cfunc(_d2(_m.copysign))
+floor = cfunc(_d1(_m.floor))
+ceil = cfunc(_d1(_m.ceil))
+trunc = cfunc(_d1(_m.trunc))
+round = cfunc(_d1(_m.round))
+fmod = cfunc(_d2(_m.fmod))
+remainder = cfunc(_d2(_m.remainder))
+fmin = cfunc(_d2(_m.fmin))
+fmax = cfunc(_d2(_m.fmax))
+sinf = cfunc(_f1(_m.sin))
+cosf = cfunc(_f1(_m.cos))
+tanf = cfunc(_f1(_m.tan))
+atanf = cfunc(_f1(_m.atan))
+atan2f = cfunc(_f2(_m.atan2))
+expf = cfunc(_f1(_m.exp))
+logf = cfunc(_f1(_m.log))
+powf = cfunc(_f2(_m.pow))
+sqrtf = cfunc(_f1(_m.sqrt))
+fabsf = cfunc(_f1(_m.fabs))
+floorf = cfunc(_f1(_m.floor))
+ceilf = cfunc(_f1(_m.ceil))
+roundf = cfunc(_f1(_m.round))
+truncf = cfunc(_f1(_m.trunc))
+fmodf = cfunc(_f2(_m.fmod))
+
+
+@cfunc
+def ldexp(x, e):
+    return _m.ldexp(x, e, _errno)
+
+
+ldexpl = ldexp
+
+
+@cfunc
+def frexp(x, ep):
+    m, e = _m.frexp_pair(x)
+    _mem.write_bytes(ep, (e & 0xFFFFFFFF).to_bytes(4, "little"))
+    return m
+
+
+@cfunc
+def modf(x, ip):
+    frac, integ = _m.modf_pair(x)
+    _mem.write_bytes(ip, __import__("struct").pack("<d", integ))
+    return frac
+
+
+# ---------------------------------------------------------------- setjmp / longjmp
+# pygen materializes setjmp itself (tools/pymat.py, setjmp_frame): an activation of a
+# function with setjmp registers here while it runs; setjmp saves (activation, resume
+# state, stack pointer) in the jmp_buf; longjmp raises LongJmp, which that activation
+# catches.  ISO C 7.13.2.1: a longjmp to a function that has returned, or with a jmp_buf
+# no setjmp filled, is UB, and traps.
+
+from .libc import LongJmp
+
+_sj_live: set = set()
+_sj_last = 0
+
+
+def _trap(msg):
+    _io.flush_out()
+    sys.stderr.write(f"pygen: {msg}\n")
+    sys.stderr.flush()
+    raise _Exit(134)
+
+
+def sj_enter():
+    global _sj_last
+    _sj_last += 1
+    _sj_live.add(_sj_last)
+    return _sj_last
+
+
+def sj_leave(a):
+    _sj_live.discard(a)
+
+
+def sj_save(env, a, state, sp):
+    _mem.write_bytes(env, a.to_bytes(8, "little") + state.to_bytes(8, "little")
+                     + (sp & _M64).to_bytes(8, "little"))
+
+
+def sj_catch(e, a):
+    """(resume state, stack pointer, value) if `e` jumps to activation `a`; else re-raise."""
+    b = _mem.read_bytes(e.buf, 24)
+    if int.from_bytes(b[:8], "little") != a:
+        raise e
+    return int.from_bytes(b[8:16], "little"), int.from_bytes(b[16:], "little"), e.val
+
+
+@cfunc
+def longjmp(env, val):
+    a = int.from_bytes(_mem.read_bytes(env, 8), "little")
+    if a not in _sj_live:
+        _trap("longjmp to a setjmp whose function has returned, or to a jmp_buf no setjmp "
+              "filled (UB, ISO C 7.13.2.1)" if a else
+              "longjmp with a jmp_buf no setjmp filled (UB, ISO C 7.13.2.1)")
+    raise LongJmp(env, val)
+
+
+_longjmp = cfunc(longjmp)
+siglongjmp = longjmp
+
+
+@cfunc
+def setjmp(env):
+    _trap("setjmp called through a pointer (UB, ISO C 7.13.1.1: setjmp is a macro)")
+
+
+_setjmp = setjmp
+sigsetjmp = setjmp
+
+
 # ---------------------------------------------------------------- errno, assert
 
 @cfunc
