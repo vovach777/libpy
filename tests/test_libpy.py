@@ -729,6 +729,11 @@ def test_glibc_cross_include():
             "conflicting types for \u2018nanosleep\u2019",
             "conflicting types for \u2018clock_gettime\u2019",
         ],
+        # C11 7.29.1: mbstate_t is an implementation-defined complete object type
+        # (glibc: __mbstate_t with a union; libpy: one unsigned state word).
+        "wchar.h": [
+            "conflicting types for \u2018mbstate_t\u2019",
+        ],
     }
 
     whitelisted_hits = 0

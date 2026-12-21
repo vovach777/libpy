@@ -18,4 +18,9 @@ void *memmove(void *d, const void *s, size_t n);
 int memcmp(const void *a, const void *b, size_t n);
 void *memchr(const void *s, int c, size_t n);
 char *strpbrk(const char *s, const char *accept);
+char *strncpy(char *d, const char *s, size_t n);
+char *strncat(char *d, const char *s, size_t n);
+size_t strspn(const char *s, const char *accept);
+char *strtok(char *s, const char *delim);
+char *strndup(const char *s, size_t n);
 #endif

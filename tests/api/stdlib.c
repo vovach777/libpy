@@ -22,4 +22,15 @@ void api_stdlib(void) {
     (void)p_exit; (void)p_atoi; (void)p_strtol; (void)p_strtoll;
     (void)p_strtod; (void)p_strtoul; (void)p_strtoull; (void)p_getenv;
     (void)p_realpath; (void)p_qsort;
+    {
+        void (*p_abort)(void) = abort;
+        int (*p_atexit)(void (*)(void)) = atexit;
+        int (*p_abs)(int) = abs;
+        long (*p_labs)(long) = labs;
+        long long (*p_llabs)(long long) = llabs;
+        long (*p_atol)(const char *) = atol;
+        long long (*p_atoll)(const char *) = atoll;
+        (void)p_abort; (void)p_atexit; (void)p_abs; (void)p_labs; (void)p_llabs;
+        (void)p_atol; (void)p_atoll;
+    }
 }

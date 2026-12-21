@@ -60,6 +60,8 @@ int fseek(FILE *f, long off, int whence);
 long ftell(FILE *f);
 void rewind(FILE *f);
 FILE *fdopen(int fd, const char *mode);
+int vprintf(const char *fmt, va_list ap);
+int vsprintf(char *buf, const char *fmt, va_list ap);
 int vfprintf(FILE *f, const char *fmt, va_list ap);
 int vsnprintf(char *buf, size_t n, const char *fmt, va_list ap);
 int remove(const char *path);

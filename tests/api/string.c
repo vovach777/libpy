@@ -24,4 +24,12 @@ void api_string(void) {
     (void)p_strstr; (void)p_strcspn; (void)p_strdup; (void)p_memcpy;
     (void)p_memset; (void)p_strcpy; (void)p_strcat; (void)p_strrchr;
     (void)p_strerror; (void)p_memmove; (void)p_memcmp; (void)p_memchr; (void)p_strpbrk;
+    {
+        char *(*p_strncpy)(char *restrict, const char *restrict, size_t) = strncpy;
+        char *(*p_strncat)(char *restrict, const char *restrict, size_t) = strncat;
+        size_t (*p_strspn)(const char *, const char *) = strspn;
+        char *(*p_strtok)(char *restrict, const char *restrict) = strtok;
+        char *(*p_strndup)(const char *, size_t) = strndup;
+        (void)p_strncpy; (void)p_strncat; (void)p_strspn; (void)p_strtok; (void)p_strndup;
+    }
 }
