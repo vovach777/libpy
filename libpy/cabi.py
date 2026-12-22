@@ -22,7 +22,10 @@ program, and the C functions of this module, when the program is loaded).
 
 from __future__ import annotations
 
+import struct as _struct
 import sys
+from decimal import Decimal as _Decimal
+from fractions import Fraction as _Fraction
 
 from .abi import cfunc
 from .process import get_runtime
@@ -172,6 +175,58 @@ def strtoul(p, endp, base):
 
 
 strtoull = strtoul
+
+
+@cfunc
+def strtod(p, endp):
+    return _lc.strtod(p, endp)
+
+
+strtold = strtod                    # long double is double on this target
+
+
+_F32_MAX = float.fromhex("0x1.fffffep127")
+_F32_MID = float.fromhex("0x1.ffffffp127")      # from here on binary32 overflows
+
+
+@cfunc
+def strtof(p, endp):
+    """One rounding, decimal -> binary32 (rounding the double of strtod once more is
+    wrong next to a midpoint of two floats)."""
+    d = _lc.strtod(p, endp)
+    if d != d or d in (float("inf"), float("-inf")) or d == 0:
+        return d
+    try:
+        f = _struct.unpack("<f", _struct.pack("<f", d))[0]
+    except OverflowError:
+        if abs(d) == _F32_MID and abs(_exact(p)) < _Fraction(d if d > 0 else -d):
+            return _F32_MAX if d > 0 else -_F32_MAX
+        f = float("inf") if d > 0 else float("-inf")
+    if f == d or f in (float("inf"), float("-inf")):
+        if f != d:
+            _lc._set_errno(34)      # ERANGE
+        return f
+    # neighbours of d in binary32: f and the one on the other side of d
+    bits = _struct.unpack("<i", _struct.pack("<f", f))[0]
+    away = abs(d) > abs(f)
+    g = _struct.unpack("<f", _struct.pack("<i", bits + (1 if away else -1)))[0]
+    if abs(g) != float("inf") and _Fraction(d) * 2 == _Fraction(f) + _Fraction(g):
+        x = _exact(p)
+        if x != _Fraction(d):       # not a tie: the decimal decides
+            return max(f, g) if x > _Fraction(d) else min(f, g)
+    return f
+
+
+def _exact(p):
+    """The number at p as written, without rounding."""
+    t = _lc.strtod_text(p).lower()
+    if "x" not in t:
+        return _Fraction(_Decimal(t))
+    neg, t = t.startswith("-"), t.lstrip("+-")[2:]
+    mant, _, ex = t.partition("p")
+    ip, _, fp = mant.partition(".")
+    x = _Fraction(int(ip + fp or "0", 16)) * _Fraction(2) ** (int(ex or 0) - 4 * len(fp))
+    return -x if neg else x
 
 
 @cfunc
@@ -604,6 +659,73 @@ def modf(x, ip):
     frac, integ = _m.modf_pair(x)
     _mem.write_bytes(ip, __import__("struct").pack("<d", integ))
     return frac
+
+
+# ---------------------------------------------------------------- unistd, fcntl, time
+
+@cfunc
+def open(path, flags, *va):
+    return _lc.open(path, flags, va[0] if va else 0)
+
+
+@cfunc
+def close(fd):
+    return _lc.close(fd)
+
+
+@cfunc
+def read(fd, buf, n):
+    return _lc.read(fd, buf, n)
+
+
+@cfunc
+def write(fd, buf, n):
+    return _lc.write(fd, buf, n)
+
+
+@cfunc
+def lseek(fd, off, whence):
+    return _lc.lseek(fd, off, whence)
+
+
+@cfunc
+def fdopen(fd, mode):
+    return _lc.fdopen(fd, mode)
+
+
+@cfunc
+def unlink(path):
+    return _lc.unlink(path)
+
+
+@cfunc
+def getcwd(buf, size):
+    return _lc.getcwd(buf, size)
+
+
+@cfunc
+def realpath(path, resolved):
+    return _lc.realpath(path, resolved)
+
+
+@cfunc
+def execvp(file, argv):
+    return _lc.execvp(file, argv)
+
+
+@cfunc
+def time(tloc):
+    return _lc.time(tloc)
+
+
+@cfunc
+def localtime(timep):
+    return _lc.localtime(timep)
+
+
+@cfunc
+def gettimeofday(tv, tz):
+    return _lc.gettimeofday(tv, tz)
 
 
 # ---------------------------------------------------------------- setjmp / longjmp

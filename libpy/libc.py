@@ -33,8 +33,8 @@ class LongJmp(Exception):
 
 
 _FLT_RE = re.compile(
-    rb"\s*([+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|"
-    rb"0[xX](?:[0-9a-fA-F]+\.?[0-9a-fA-F]*|\.[0-9a-fA-F]+)(?:[pP][+-]?\d+)?|"
+    rb"\s*([+-]?(?:0[xX](?:[0-9a-fA-F]+\.?[0-9a-fA-F]*|\.[0-9a-fA-F]+)(?:[pP][+-]?\d+)?|"
+    rb"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|"
     rb"inf(?:inity)?|nan(?:\([^)]*\))?))",
     re.I,
 )
@@ -770,6 +770,10 @@ class Libc:
         if endp:
             self._wint(endp, p + m.end(), 8, False)
         return val
+
+    def strtod_text(self, p):
+        """The number strtod reads at p, as text (strtof rounds it once)."""
+        return _FLT_RE.match(self._rc(p)).group(1).decode("latin1")
 
     strtof = strtod
     strtold = strtod

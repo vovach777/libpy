@@ -975,6 +975,40 @@ def test_flat_memory_views():
     process.reset_runtime()
     print(f"PASS test_flat_memory_views (mmap_supported={process._MMAP_SUPPORTED}, x1.5/64K, store ranges, SIGSEGV, OOM, calloc)")
 
+def test_strtof_hex():
+    """strtod reads hexadecimal numbers whole; strtof (cabi) rounds the decimal once.
+    Expected bits: glibc."""
+    from libpy import cabi, process
+    process.reset_runtime()
+    cabi._rt = None
+    cabi.memory(1 << 16)
+    cases = [
+        ("0.1", 0x3dcccccd, 0x3fb999999999999a, 3),
+        ("1.00000005960464477539062500", 0x3f800000, 0x3ff0000010000000, 28),
+        ("1.0000000596046447753906250000000001", 0x3f800001, 0x3ff0000010000000, 36),
+        ("1.00000005960464477539062499999999", 0x3f800000, 0x3ff0000010000000, 34),
+        ("3.4028235677973366e38", 0x7f7fffff, 0x47effffff0000000, 21),
+        ("3.5e38", 0x7f800000, 0x47f074f8c4d3cd7b, 6),
+        ("7e-46", 0x00000000, 0x368ff868bf4d956a, 5),
+        ("7.1e-46", 0x00000001, 0x369036aa2680f22c, 7),
+        ("16777217.0000000000001", 0x4b800001, 0x4170000010000000, 22),
+        ("0x1.000001p0", 0x3f800000, 0x3ff0000010000000, 12),
+        ("0x1.0000010000000000001p0", 0x3f800001, 0x3ff0000010000000, 25),
+        ("-0x1.fffffffp3", 0xc1800000, 0xc02fffffff000000, 14),
+        ("0x.8p1", 0x3f800000, 0x3ff0000000000000, 6),
+        ("12abc", 0x41400000, 0x4028000000000000, 2),
+    ]
+    s, e = cabi.malloc(64), cabi.malloc(8)
+    for text, f, d, n in cases:
+        cabi._mem.write_bytes(s, text.encode() + b"\0")
+        assert struct.pack("<f", cabi.strtof(s, e)) == struct.pack("<I", f), text
+        assert int.from_bytes(cabi._mem.read_bytes(e, 8), "little") - s == n, text
+        assert struct.pack("<d", cabi.strtod(s, e)) == struct.pack("<Q", d), text
+        assert int.from_bytes(cabi._mem.read_bytes(e, 8), "little") - s == n, text
+    process.reset_runtime()
+    cabi._rt = None
+    print(f"PASS test_strtof_hex ({len(cases)} numbers)")
+
 if __name__ == "__main__":
     test_libm_vs_gcc()
     test_tlsf_align_and_memalign()
@@ -986,4 +1020,5 @@ if __name__ == "__main__":
     test_api_headers()
     test_glibc_cross_include()
     test_flat_memory_views()
+    test_strtof_hex()
     print("ALL LIBPY TESTS OK")

@@ -21,6 +21,8 @@ int atoi(const char *s);
 long strtol(const char *s, char **endp, int base);
 long long strtoll(const char *s, char **endp, int base);
 double strtod(const char *s, char **endp);
+float strtof(const char *s, char **endp);
+long double strtold(const char *s, char **endp);
 unsigned long strtoul(const char *s, char **endp, int base);
 unsigned long long strtoull(const char *s, char **endp, int base);
 char *getenv(const char *name);
